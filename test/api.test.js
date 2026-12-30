@@ -152,6 +152,17 @@ test('Update von Version 2: Rückfahrt kommt dazu, Gelöschtes bleibt gelöscht'
   assert.equal(stops.find(s => s.row === '261'), undefined);
 });
 
+test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async () => {
+  const before = (await get()).stops.length;
+  sql(`$db->exec('UPDATE haltefinder_schema SET version = 3');
+    $db->exec("INSERT INTO haltefinder_places (id, name, category, list, note, lat, lng, changed_by) VALUES
+      ('196', 'A', 'Parkplatz mit WC', '', '', 53, 7, NULL), ('197', 'B', 'Parkplatz mit WC', '', '', 53, 7, 'Änna')");`);
+  const { stops } = await get();
+  assert.equal(stops.length, before + 1);
+  assert.equal(stops.find(s => s.row === '197').name, 'B');
+  sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '197'");`);
+});
+
 test('Anmeldung verlängert sich; überall abmelden trifft nur die eigene Person', async () => {
   const fresh = await fetch(url, { headers: { Cookie: cookie } });
   assert.equal(fresh.headers.get('set-cookie'), null); // höchstens einmal täglich
