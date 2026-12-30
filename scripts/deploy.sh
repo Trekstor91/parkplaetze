@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Lädt einen gebauten Ordner per FTPS hoch und liest zur Kontrolle jede Datei zurück: scripts/deploy.sh <ordner>
+# Lädt einen gebauten Ordner per FTP hoch und liest zur Kontrolle jede Datei zurück: scripts/deploy.sh <ordner>
 # Umgebung: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD, FTP_DIR
+# Überträgt unverschlüsselt. FTP_TLS=yes erzwingt TLS mit Zertifikatsprüfung.
 # Auf dem Server wird nie etwas gelöscht; config.php ist nicht Teil des Ordners.
 set -euo pipefail
 dir=${1:?Ordner fehlt}
@@ -11,6 +12,8 @@ for name in FTP_SERVER FTP_DIR; do # stehen im lftp-Skript, daher nur unkritisch
   [[ ${!name} =~ ^[A-Za-z0-9._/:-]+$ ]] || { echo "::error::$name enthält unerlaubte Zeichen." >&2; exit 1; }
 done
 [[ ! -e $dir/config.php ]] || { echo "::error::config.php darf nicht im Paket liegen." >&2; exit 1; }
+tls=no
+[[ ${FTP_TLS:-} != yes ]] || tls=yes
 export LFTP_PASSWORD=$FTP_PASSWORD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -20,8 +23,9 @@ cd "$work/site"
 session() {
   lftp --norc --env-password -u "$FTP_USERNAME" "$FTP_SERVER" <<EOF
 set cmd:fail-exit yes
-set ftp:ssl-force yes
-set ftp:ssl-protect-data yes
+set ftp:ssl-allow $tls
+set ftp:ssl-force $tls
+set ftp:ssl-protect-data $tls
 set ssl:verify-certificate ${FTP_VERIFY:-yes}
 set net:timeout 30
 set net:max-retries 3
