@@ -80,7 +80,7 @@
     <label>PIN <input id="loginPin" name="password" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="current-password" required></label>
     <p class="message" id="loginMessage" role="alert"></p>
     <button type="submit" class="button signal">Anmelden</button>
-    <p class="hint">Dieses Handy bleibt danach angemeldet.</p>
+    <p class="hint">Dieses Handy bleibt dauerhaft angemeldet.</p>
   </form>
 </dialog>
 
@@ -100,6 +100,9 @@
     <p class="hint">Der Link gilt 7 Tage und für eine Person. Sie wählt Benutzername und PIN selbst.</p>
     <button type="button" class="button" id="inviteButton">Einladung teilen</button>
     <label id="inviteBox" hidden>Einladungslink <input id="inviteLink" type="text" readonly></label>
+    <h3>Handy verloren?</h3>
+    <p class="hint">Meldet dich überall ab, auch hier. Andere Personen bleiben angemeldet.</p>
+    <button type="button" class="button" id="logoutAllButton">Auf allen Handys abmelden</button>
     <h3>Eigene PIN ändern</h3>
     <label>Neue PIN (4 bis 12 Ziffern) <input id="newPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
     <p class="message" id="memberMessage" role="alert"></p>

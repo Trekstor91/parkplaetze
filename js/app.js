@@ -380,6 +380,16 @@ async function shareInvite() {
   }
 }
 
+async function logoutAll() {
+  if (!confirm('Dich auf allen Handys abmelden?')) return;
+  try {
+    await api({ action: 'logout-all' });
+    user = null;
+    fillSettings();
+    toast('Auf allen Handys abgemeldet');
+  } catch (e) { $('memberMessage').textContent = e.message; }
+}
+
 async function changePin(event) {
   event.preventDefault();
   $('memberMessage').textContent = '';
@@ -440,6 +450,7 @@ function initSettings() {
   $('accountButton').addEventListener('click', switchAccount);
   $('inviteButton').addEventListener('click', shareInvite);
   $('inviteLink').addEventListener('focus', e => e.target.select());
+  $('logoutAllButton').addEventListener('click', logoutAll);
   $('pinForm').addEventListener('submit', changePin);
   darkMode.addEventListener('change', applyTheme);
 }

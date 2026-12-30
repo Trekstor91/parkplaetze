@@ -4,15 +4,16 @@ import { readFileSync } from 'node:fs';
 import { CATEGORIES, fetchRoutes, findNextStops } from '../js/search.js';
 
 const stops = JSON.parse(readFileSync(new URL('../data/stops.json', import.meta.url)));
+const original = stops.filter(s => s.row <= 260); // Bestand aus der Original-App
 const KASSEL = [51.3127, 9.4797];
 const offline = async () => { throw new Error('offline'); };
-const make = (routes = offline) => ({ findNextStops: (lat, lng, heading, category) => findNextStops(stops, { lat, lng, heading, category }, routes) });
+const make = (routes = offline) => ({ findNextStops: (lat, lng, heading, category) => findNextStops(original, { lat, lng, heading, category }, routes) });
 const names = r => r.stops.map(s => s.name).sort();
 console.warn = () => {};
 
 test('Datenbestand ist vollständig und gültig', () => {
-  assert.equal(stops.length, 254);
-  assert.equal(new Set(stops.map(s => s.row)).size, 254);
+  assert.equal(original.length, 254);
+  assert.equal(new Set(stops.map(s => s.row)).size, stops.length);
   assert.ok(stops.every(s => s.name && CATEGORIES.includes(s.category) && Number.isFinite(s.lat) && Number.isFinite(s.lng)));
 });
 
