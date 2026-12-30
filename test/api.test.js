@@ -1,6 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,9 @@ const root = new URL('..', import.meta.url).pathname;
 const port = 20000 + (process.pid % 20000), url = `http://127.0.0.1:${port}/api.php`;
 const id = n => 'neu-' + String(n).padStart(32, '0');
 const place = { name: 'Test', category: 'Tank&Rast', list: '', note: 'ä "x" <b>', lat: 50.5, lng: 9 };
+// Braucht eine Testdatenbank auf 127.0.0.1, siehe README. Ihre haltefinder_-Tabellen werden gelöscht!
+const db = { database: process.env.TEST_DB || 'haltefinder_test', user: process.env.TEST_DB_USER || 'test', password: process.env.TEST_DB_PASSWORD || 'test' };
+const first = { name: 'Änna', pin: '0123' };
 let dir, server, cookie = '';
 
 async function post(body, headers = {}) {
@@ -17,43 +20,70 @@ async function post(body, headers = {}) {
   return { status: r.status, data: await r.json(), cookie: r.headers.get('set-cookie') };
 }
 const get = async () => (await fetch(url, { headers: { Cookie: cookie } })).json();
-const setUsers = list => writeFileSync(join(dir, 'config.php'), `<?php return ['users' => [${list}]];`);
 const login = (user, pin) => post({ action: 'login', user, pin });
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'haltefinder-'));
-  for (const f of ['api.php', 'data']) cpSync(join(root, f), join(dir, f), { recursive: true });
+  cpSync(join(root, 'data'), join(dir, 'data'), { recursive: true });
+  const php = readFileSync(join(root, 'api.php'), 'utf8'), host = "const SETUP_HOST = 'localhost';";
+  assert.ok(php.includes(host));
+  writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';"));
+  execFileSync('php', ['-r', `$db = new PDO('mysql:host=127.0.0.1;dbname=${db.database}', '${db.user}', '${db.password}', [PDO::ATTR_ERRMODE => 2]);
+    foreach (['users', 'places', 'logins', 'invites'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`]);
   server = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', dir], { stdio: 'ignore', env: { ...process.env, PHP_CLI_SERVER_WORKERS: '4' }, detached: true });
   for (let i = 0; i < 50; i++) { try { await fetch(url); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('PHP-Server startet nicht');
 });
 after(() => { process.kill(-server.pid); rmSync(dir, { recursive: true, force: true }); });
 
-test('ohne config.php: lesen ja, anmelden nein', async () => {
-  const d = await get();
-  assert.equal(d.stops.length, 254);
-  assert.equal(d.user, null);
-  assert.equal((await login('', '')).status, 503);
-  setUsers("'Anna' => '12'");
-  const r = await login('Anna', '12');
-  assert.equal(r.status, 500);
-  assert.match(r.data.error, /4 bis 12 Ziffern/);
+test('vor der Einrichtung geht nur die Einrichtung', async () => {
+  assert.deepEqual(await get(), { setup: true });
+  assert.equal((await login('Änna', '0123')).status, 503);
+  assert.equal((await post({ action: 'setup', ...db, password: 'falsch', ...first })).status, 503);
+  assert.equal((await post({ action: 'setup', ...db, database: 'x;host=evil', ...first })).status, 422);
+  assert.equal((await post({ action: 'setup', ...db, ...first, pin: '12' })).status, 422);
+  assert.ok(!existsSync(join(dir, 'config.php')));
 });
 
-test('schreiben nur nach Anmeldung mit Benutzername und PIN', async () => {
-  setUsers("'Änna' => '0123', 'Ben' => '4711'");
-  assert.equal((await post({ action: 'save', row: id(1), place })).status, 401);
-  assert.equal((await login('Änna', '4711')).status, 403);
-  assert.equal((await login('Niemand', '4711')).status, 403);
-  const forged = await post({ action: 'save', row: id(1), place }, { Cookie: 'haltefinder=' + Buffer.from('ben').toString('hex') + '.99999999999.' + 'a'.repeat(64) });
-  assert.equal(forged.status, 401);
-  const r = await login(' änna ', '0123');
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.data, { user: 'Änna', settings: null });
-  assert.match(r.cookie, /HttpOnly/i);
-  assert.match(r.cookie, /SameSite=Strict/i);
-  cookie = r.cookie.split(';')[0];
-  assert.equal((await get()).user, 'Änna');
+test('von gleichzeitigen Einrichtungen gewinnt eine; danach ist sie gesperrt', async () => {
+  const results = await Promise.all([1, 2, 3].map(() => post({ action: 'setup', ...db, ...first })));
+  const won = results.filter(r => r.status === 200);
+  assert.equal(won.length, 1);
+  assert.deepEqual(won[0].data, { user: 'Änna', settings: null });
+  assert.match(won[0].cookie, /HttpOnly/i);
+  assert.match(won[0].cookie, /SameSite=Strict/i);
+  cookie = won[0].cookie.split(';')[0];
+  assert.equal((await post({ action: 'setup', ...db, ...first })).status, 409);
+  assert.equal(await (await fetch(url.replace('api.php', 'config.php'))).text(), '');
+});
+
+test('Grundbestand liegt unverändert in der Datenbank', async () => {
+  const seed = JSON.parse(readFileSync(join(root, 'data/stops.json')));
+  const { stops, user } = await get();
+  assert.equal(user, 'Änna');
+  assert.deepEqual(stops, seed.map(({ url: _, row, ...s }) => ({ ...s, row: String(row) })));
+});
+
+test('schreiben nur nach Anmeldung', async () => {
+  const anonymous = { Cookie: '' };
+  assert.equal((await fetch(url).then(r => r.json())).user, null);
+  for (const action of ['save', 'settings', 'invite', 'pin']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
+  const forged = { Cookie: 'haltefinder=' + Buffer.from('änna').toString('hex') + '.99999999999.' + 'a'.repeat(64) };
+  assert.equal((await post({ action: 'save', row: id(1), place }, forged)).status, 401);
+  assert.equal((await login('Änna', '9999')).status, 403);
+  assert.equal((await login('anna', '0123')).status, 403);
+  assert.equal((await login(' änna ', '0123')).status, 200);
+});
+
+test('jeder kann einladen; ein Link gilt für genau eine Person', async () => {
+  const { token } = (await post({ action: 'invite' })).data;
+  assert.equal((await post({ action: 'join', token, name: 'ÄNNA', pin: '4711' }, { Cookie: '' })).status, 409);
+  const joined = await Promise.all(['Ben', 'Cem'].map(name => post({ action: 'join', token, name, pin: '4711' }, { Cookie: '' })));
+  assert.deepEqual(joined.map(r => r.status).sort(), [200, 410]);
+  const guest = joined.find(r => r.status === 200);
+  const second = await post({ action: 'invite' }, { Cookie: guest.cookie.split(';')[0] });
+  assert.equal((await post({ action: 'join', token: second.data.token, name: 'Dora', pin: '4711' }, { Cookie: '' })).status, 200);
+  assert.equal((await post({ action: 'join', token: 'x', name: 'Eva', pin: '4711' }, { Cookie: '' })).status, 410);
 });
 
 test('Einstellungen gehören zur Person', async () => {
@@ -62,7 +92,7 @@ test('Einstellungen gehören zur Person', async () => {
   assert.deepEqual(r.data.settings, { ...settings, categories: ['Tank&Rast', 'Schnellrestaurants'] });
   assert.deepEqual((await get()).settings, r.data.settings);
   assert.equal((await post({ action: 'settings', settings: { categories: ['X'] } })).status, 422);
-  assert.equal((await login('ben', '4711')).data.settings, null);
+  assert.equal((await login('dora', '4711')).data.settings, null);
   assert.equal((await post({ action: 'settings', settings }, { Cookie: '' })).status, 401);
 });
 
@@ -74,6 +104,7 @@ test('hinzufügen, wiederholen, ändern', async () => {
   assert.equal(stops.length, 255);
   assert.deepEqual(stops.find(s => s.row === '2').name, 'Geändert');
   assert.deepEqual(stops.at(-1), { row: id(1), ...place, list: 'Eigene Ergänzungen' });
+  assert.equal(stops[0].row, '2');
 });
 
 test('gleichzeitiges Speichern verliert nichts', async () => {
@@ -91,29 +122,20 @@ test('alle Kategorien der Oberfläche gelten, ungültige Eingaben nicht', async 
   assert.equal((await post({ action: 'save', row: id(1), place }, { 'Content-Type': 'text/plain' })).status, 415);
 });
 
-test('Datendateien geben beim direkten Aufruf nichts preis', async () => {
-  assert.equal(await (await fetch(url.replace('api.php', 'storage/places.php'))).text(), '');
-});
-
-test('beschädigter Speicher wird nicht überschrieben', async () => {
-  const file = join(dir, 'storage/places.php'), good = readFileSync(file);
-  writeFileSync(file, 'kaputt');
-  assert.equal((await post({ action: 'save', row: id(3), place })).status, 500);
-  assert.equal(readFileSync(file, 'utf8'), 'kaputt');
-  writeFileSync(file, good);
-  assert.ok(!existsSync(join(dir, 'storage/places.tmp')));
-});
-
-test('neue PIN meldet ab, Abmelden löscht das Cookie', async () => {
+test('neue PIN meldet andere Handys ab, Abmelden löscht das Cookie', async () => {
+  const other = cookie;
+  const r = await post({ action: 'pin', pin: '555555' });
+  cookie = r.cookie.split(';')[0];
+  assert.equal((await get()).user, 'Änna');
+  assert.equal((await post({ action: 'invite' }, { Cookie: other })).status, 401);
+  assert.equal((await post({ action: 'pin', pin: 'abcd' })).status, 422);
   assert.match((await post({ action: 'logout' })).cookie, /haltefinder=(deleted)?;/);
-  setUsers("'Änna' => '9999', 'Ben' => '4711'");
-  assert.equal((await get()).user, null);
 });
 
 test('Durchprobieren der PIN wird je Benutzer gebremst', async () => {
   const codes = [];
-  for (let i = 0; i < 6; i++) codes.push((await login('Ben', '000' + i)).status);
-  assert.ok(codes.includes(429));
+  for (let i = 0; i < 6; i++) codes.push((await login('Dora', '000' + i)).status);
+  assert.equal(codes[0], 403);
   assert.equal(codes.at(-1), 429);
-  assert.equal((await login('Ben', '4711')).status, 429);
+  assert.equal((await login('Dora', '4711')).status, 429);
 });

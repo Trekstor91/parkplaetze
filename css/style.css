@@ -132,6 +132,8 @@ legend { padding: 0 0 4px; font-weight: 700; }
 fieldset .check { border-bottom: 1px solid var(--line); }
 fieldset .pict { width: 32px; height: 32px; }
 
+.member { padding-top: 14px; }
+
 /* Kartenfenster */
 .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--surface); color: var(--ink); border-radius: 10px; }
 .leaflet-popup-content { display: grid; gap: 4px; min-width: 200px; margin: 16px; font-size: 16px; line-height: 1.35; }

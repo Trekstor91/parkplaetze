@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lädt einen gebauten Ordner per FTPS hoch und liest zur Kontrolle jede Datei zurück: scripts/deploy.sh <ordner>
 # Umgebung: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD, FTP_DIR
-# Auf dem Server wird nie etwas gelöscht; storage/ und config.php sind nicht Teil des Ordners.
+# Auf dem Server wird nie etwas gelöscht; config.php ist nicht Teil des Ordners.
 set -euo pipefail
 dir=${1:?Ordner fehlt}
 for name in FTP_SERVER FTP_USERNAME FTP_PASSWORD FTP_DIR; do
@@ -10,7 +10,7 @@ done
 for name in FTP_SERVER FTP_DIR; do # stehen im lftp-Skript, daher nur unkritische Zeichen
   [[ ${!name} =~ ^[A-Za-z0-9._/:-]+$ ]] || { echo "::error::$name enthält unerlaubte Zeichen." >&2; exit 1; }
 done
-[[ ! -e $dir/storage && ! -e $dir/config.php ]] || { echo "::error::Serverdaten dürfen nicht im Paket liegen." >&2; exit 1; }
+[[ ! -e $dir/config.php ]] || { echo "::error::config.php darf nicht im Paket liegen." >&2; exit 1; }
 export LFTP_PASSWORD=$FTP_PASSWORD
 cd "$dir"
 # Zuerst die Unterordner, zuletzt index.html und api.php: so passt die Startseite zu den übrigen Dateien.

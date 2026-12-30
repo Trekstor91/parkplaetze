@@ -1,17 +1,31 @@
 <?php
-// Schnittstelle: GET = alle Orte und Anmeldestand, POST {action: login|logout|save|settings}.
+// Schnittstelle: GET = Orte und Anmeldestand, POST {action: …} = alles andere (siehe unten).
 declare(strict_types=1);
 ini_set('display_errors', '0');
+ini_set('precision', '-1'); // Koordinaten ungerundet an die Datenbank geben
 
 const CATEGORIES = ['Tank&Rast', 'Raststätte mit WC', 'Parkplatz mit WC', 'Parkplatz ohne WC',
     'Schnellrestaurants', 'WC / Wickeln', 'Baby / Wickelstation', 'Bäckerei & Sonstige Läden'];
 const DEFAULT_LIST = 'Eigene Ergänzungen';
-const STORAGE = __DIR__ . '/storage';
+const CONFIG = __DIR__ . '/config.php';
+// Fest verdrahtet: Sonst könnte ein Fremder vor der Einrichtung einen eigenen Datenbankserver eintragen.
+// Liegt die Datenbank woanders, nach der Einrichtung „host“ in config.php ändern.
+const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 31536000; // ein Jahr angemeldet bleiben
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
-const GUARD = "<?php exit; ?>\n"; // macht die Datendateien beim direkten Aufruf unlesbar
+const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
+const TABLES = [
+    'CREATE TABLE IF NOT EXISTS haltefinder_users (id VARCHAR(100) PRIMARY KEY, name VARCHAR(100) NOT NULL,
+        pin_hash VARCHAR(255) NOT NULL, settings TEXT NULL)',
+    'CREATE TABLE IF NOT EXISTS haltefinder_places (id VARCHAR(40) PRIMARY KEY, position INT NOT NULL AUTO_INCREMENT UNIQUE,
+        name VARCHAR(200) NOT NULL, category VARCHAR(50) NOT NULL, list VARCHAR(200) NOT NULL, note VARCHAR(1000) NOT NULL,
+        lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, changed_by VARCHAR(100) NULL, changed_at DATETIME NULL)',
+    'CREATE TABLE IF NOT EXISTS haltefinder_logins (id INT PRIMARY KEY AUTO_INCREMENT, who CHAR(64) NOT NULL,
+        at INT NOT NULL, INDEX (who, at))',
+    'CREATE TABLE IF NOT EXISTS haltefinder_invites (token_hash CHAR(64) PRIMARY KEY, expires INT NOT NULL, created_by VARCHAR(100) NOT NULL)',
+];
 
 class ApiError extends Exception {}
 
@@ -23,75 +37,102 @@ function send(int $status, array $data): void {
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 }
 
-/** Benutzer aus config.php: [kleingeschriebener Name => [Name, PIN]] */
-function users(): array {
-    $file = __DIR__ . '/config.php';
-    $config = is_file($file) ? require $file : [];
-    $users = [];
-    foreach (is_array($config) && is_array($config['users'] ?? null) ? $config['users'] : [] as $name => $pin) {
-        if (!is_string($pin) || !preg_match('/^\d{4,12}$/D', $pin)) {
-            throw new ApiError("config.php: Die PIN von „{$name}“ muss aus 4 bis 12 Ziffern in Anführungszeichen bestehen.", 500);
-        }
-        $users[userKey((string) $name)] = ['name' => (string) $name, 'pin' => $pin];
+function text($value, int $max): string {
+    $value = is_string($value) ? trim($value) : '';
+    return preg_match('/^.{0,' . $max . '}/us', $value, $m) ? $m[0] : '';
+}
+
+// ---------- Datenbank ----------
+function connect(array $c): PDO {
+    if (!extension_loaded('pdo_mysql')) {
+        throw new ApiError('Die PHP-Erweiterung „pdo_mysql“ fehlt. In cPanel unter „Select PHP Version“ aktivieren.', 500);
     }
-    return $users;
-}
-
-function userKey(string $name): string {
-    $name = trim($name);
-    return function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
-}
-
-function readStore(string $name): array {
-    $file = STORAGE . "/$name.php";
-    if (!is_file($file)) return [];
-    $raw = file_get_contents($file);
-    $data = $raw === false ? null : json_decode(substr($raw, strlen(GUARD)), true);
-    if (!is_array($data)) throw new ApiError("Die Datei storage/$name.php ist nicht lesbar.", 500);
-    return $data;
-}
-
-/** Liest, ändert und schreibt unter Sperre, damit gleichzeitige Geräte sich nichts überschreiben. */
-function updateStore(string $name, callable $change) {
-    if (!is_dir(STORAGE) && !@mkdir(STORAGE, 0700) && !is_dir(STORAGE)) {
-        throw new ApiError('Der Ordner „storage“ kann nicht angelegt werden. Bitte die Schreibrechte prüfen.', 500);
-    }
-    $lock = @fopen(STORAGE . "/$name.lock", 'c');
-    if (!$lock || !flock($lock, LOCK_EX)) throw new ApiError('In den Ordner „storage“ kann nicht geschrieben werden.', 500);
     try {
-        $data = readStore($name);
-        $result = $change($data);
-        $content = GUARD . json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $temp = STORAGE . "/$name.tmp";
-        if (@file_put_contents($temp, $content) !== strlen($content) || !@rename($temp, STORAGE . "/$name.php")) {
-            throw new ApiError('Speichern nicht möglich. Bitte Speicherplatz und Schreibrechte prüfen.', 500);
-        }
-        return $result;
-    } finally {
-        flock($lock, LOCK_UN);
-        fclose($lock);
+        return new PDO("mysql:host={$c['host']};dbname={$c['database']};charset=utf8mb4", $c['user'], $c['password'], [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_TIMEOUT => 5,
+        ]);
+    } catch (PDOException $e) {
+        error_log('Haltefinder: ' . $e->getMessage());
+        $texts = [1045 => 'Benutzer oder Passwort der Datenbank stimmt nicht.',
+            1044 => 'Der Datenbank-Benutzer hat keinen Zugriff auf diese Datenbank. In cPanel den Benutzer der Datenbank zuordnen.',
+            1049 => 'Diese Datenbank gibt es nicht.'];
+        throw new ApiError($texts[(int) $e->getCode()] ?? 'Die Datenbank ist nicht erreichbar.', 503);
     }
 }
 
-function signature(string $user, string $pin, int $expires, string $secret): string {
-    return hash_hmac('sha256', "$user|$pin|$expires", $secret);
+function run(PDO $db, string $sql, array $values = []): PDOStatement {
+    $statement = $db->prepare($sql);
+    $statement->execute($values);
+    return $statement;
 }
 
-/** Zufälliger Serverschlüssel: Ohne ihn ließen sich Cookies durch Ausprobieren der PIN fälschen. */
-function secret(): string {
-    return updateStore('secret', function (array &$data) {
-        return $data['key'] = $data['key'] ?? bin2hex(random_bytes(32));
-    });
+function setup(array $in): array {
+    $c = ['host' => SETUP_HOST];
+    foreach (['database', 'user', 'password'] as $key) $c[$key] = is_string($in[$key] ?? null) ? $in[$key] : '';
+    $c['database'] = trim($c['database']);
+    $c['user'] = trim($c['user']);
+    if (!preg_match('/^[\w-]{1,64}$/D', $c['database'])) throw new ApiError('Bitte den Namen der Datenbank prüfen.', 422);
+    if ($c['user'] === '') throw new ApiError('Bitte den Datenbank-Benutzer eingeben.', 422);
+    [$name, $pin] = checkPerson($in['name'] ?? null, $in['pin'] ?? null);
+
+    $db = connect($c);
+    foreach (TABLES as $sql) $db->exec("$sql ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
+    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
+    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
+
+    // Exklusiv anlegen: Von zwei gleichzeitigen Einrichtungen gewinnt genau eine.
+    $c['secret'] = bin2hex(random_bytes(32));
+    $file = @fopen(CONFIG, 'x');
+    if (!$file) throw new ApiError('config.php kann nicht angelegt werden. Bitte die Schreibrechte des Ordners prüfen.', 500);
+    try {
+        @chmod(CONFIG, 0600);
+        $db->beginTransaction();
+        $insert = $db->prepare('INSERT IGNORE INTO haltefinder_places (id, name, category, list, note, lat, lng) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($stops as $s) $insert->execute([(string) $s['row'], $s['name'], $s['category'], $s['list'], $s['note'], $s['lat'], $s['lng']]);
+        run($db, 'REPLACE INTO haltefinder_users (id, name, pin_hash) VALUES (?, ?, ?)', [userKey($name), $name, password_hash($pin, PASSWORD_DEFAULT)]);
+        $content = "<?php\n// Bei der Einrichtung angelegt. Nicht weitergeben.\nreturn " . var_export($c, true) . ";\n";
+        if (fwrite($file, $content) !== strlen($content) || !fflush($file)) throw new ApiError('config.php kann nicht geschrieben werden.', 500);
+        $db->commit();
+    } catch (Throwable $e) {
+        fclose($file);
+        unlink(CONFIG); // Einrichtung kann wiederholt werden
+        throw $e;
+    }
+    fclose($file);
+    return [$db, $c, findUser($db, userKey($name))];
 }
 
-/** Schlüssel des angemeldeten Benutzers oder null */
-function currentUser(array $users): ?string {
+// ---------- Personen ----------
+function userKey(string $name): string {
+    return function_exists('mb_strtolower') ? mb_strtolower(trim($name), 'UTF-8') : strtolower(trim($name));
+}
+
+function checkPerson($name, $pin): array {
+    $name = text($name, 100);
+    if ($name === '') throw new ApiError('Bitte einen Benutzernamen eingeben.', 422);
+    if (!is_string($pin) || !preg_match('/^\d{4,12}$/D', $pin)) throw new ApiError('Die PIN muss aus 4 bis 12 Ziffern bestehen.', 422);
+    return [$name, $pin];
+}
+
+function findUser(PDO $db, string $id): ?array {
+    return run($db, 'SELECT * FROM haltefinder_users WHERE id = ?', [$id])->fetch() ?: null;
+}
+
+// Der PIN-Hash steckt in der Signatur: Eine neue PIN meldet die Person überall ab.
+function signature(array $user, int $expires, string $secret): string {
+    return hash_hmac('sha256', "{$user['id']}|{$user['pin_hash']}|$expires", $secret);
+}
+
+function currentUser(PDO $db, string $secret): ?array {
     $cookie = $_COOKIE[COOKIE] ?? '';
-    if (!is_string($cookie) || !preg_match('/^([0-9a-f]{2,400})\.(\d{1,12})\.([0-9a-f]{64})$/D', $cookie, $m)) return null;
-    $user = strlen($m[1]) % 2 ? '' : hex2bin($m[1]);
-    $secret = readStore('secret')['key'] ?? '';
-    if ($secret === '' || !isset($users[$user]) || (int) $m[2] <= time()) return null;
-    return hash_equals(signature($user, $users[$user]['pin'], (int) $m[2], $secret), $m[3]) ? (string) $user : null;
+    if (!is_string($cookie) || !preg_match('/^((?:[0-9a-f]{2}){1,400})\.(\d{1,12})\.([0-9a-f]{64})$/D', $cookie, $m)) return null;
+    $id = hex2bin($m[1]);
+    if ((int) $m[2] <= time() || !preg_match('//u', $id)) return null;
+    $user = findUser($db, $id);
+    return $user && hash_equals(signature($user, (int) $m[2], $secret), $m[3]) ? $user : null;
 }
 
 function setLoginCookie(string $value, int $expires): void {
@@ -104,41 +145,77 @@ function setLoginCookie(string $value, int $expires): void {
     ]);
 }
 
-function login(array $users, string $name, string $pin): string {
-    $user = userKey($name);
-    $keys = [hash('sha256', "user|$user"), hash('sha256', 'ip|' . ($_SERVER['REMOTE_ADDR'] ?? ''))];
-    // Versuch vor der Prüfung zählen, damit parallele Anfragen die Grenze nicht umgehen.
-    $allowed = updateStore('logins', function (array &$log) use ($keys) {
-        $now = time();
-        foreach ($log as $key => $times) {
-            $log[$key] = array_values(array_filter($times, fn($t) => $t > $now - 86400));
-            if (!$log[$key]) unset($log[$key]);
-        }
-        foreach ($keys as $key) foreach (LOGIN_LIMITS as [$seconds, $max]) {
-            if (count(array_filter($log[$key] ?? [], fn($t) => $t > $now - $seconds)) >= $max) return false;
-        }
-        foreach ($keys as $key) $log[$key][] = $now;
-        return true;
-    });
-    if (!$allowed) throw new ApiError('Zu viele Fehlversuche. Bitte später erneut versuchen.', 429);
-    if (!isset($users[$user]) || !hash_equals($users[$user]['pin'], $pin)) throw new ApiError('Benutzername oder PIN stimmt nicht.', 403);
-    // Nur den Benutzer freigeben: Sonst könnte ein bekanntes Konto die Zählung der Adresse zurücksetzen.
-    updateStore('logins', function (array &$log) use ($keys) {
-        unset($log[$keys[0]]);
-        array_pop($log[$keys[1]]);
-    });
+function startSession(array $user, string $secret): void {
     $expires = time() + COOKIE_SECONDS;
-    setLoginCookie(bin2hex($user) . ".$expires." . signature($user, $pin, $expires, secret()), $expires);
+    setLoginCookie(bin2hex($user['id']) . ".$expires." . signature($user, $expires, $secret), $expires);
+}
+
+function login(PDO $db, string $name, string $pin): array {
+    $id = userKey($name);
+    $keys = [hash('sha256', "user|$id"), hash('sha256', 'ip|' . ($_SERVER['REMOTE_ADDR'] ?? ''))];
+    $now = time();
+    run($db, 'DELETE FROM haltefinder_logins WHERE at <= ?', [$now - 86400]);
+    // Versuch vor der Prüfung eintragen, damit parallele Anfragen die Grenze nicht umgehen.
+    $attempts = [];
+    foreach ($keys as $key) {
+        run($db, 'INSERT INTO haltefinder_logins (who, at) VALUES (?, ?)', [$key, $now]);
+        $attempts[] = $db->lastInsertId();
+    }
+    foreach ($keys as $key) foreach (LOGIN_LIMITS as [$seconds, $max]) {
+        $count = run($db, 'SELECT COUNT(*) FROM haltefinder_logins WHERE who = ? AND at > ?', [$key, $now - $seconds])->fetchColumn();
+        if ($count > $max) {
+            run($db, 'DELETE FROM haltefinder_logins WHERE id IN (?, ?)', $attempts);
+            throw new ApiError('Zu viele Fehlversuche. Bitte später erneut versuchen.', 429);
+        }
+    }
+    $user = findUser($db, $id);
+    if (!$user || !password_verify($pin, $user['pin_hash'])) throw new ApiError('Benutzername oder PIN stimmt nicht.', 403);
+    // Die Zählung der Adresse bleibt: Sonst könnte ein bekanntes Konto sie zurücksetzen.
+    run($db, 'DELETE FROM haltefinder_logins WHERE who = ? OR id = ?', [$keys[0], $attempts[1]]);
     return $user;
 }
 
-/** Name und persönliche Einstellungen für die Oberfläche */
-function account(array $users, ?string $user): array {
-    if ($user === null) return ['user' => null, 'settings' => null];
-    return ['user' => $users[$user]['name'], 'settings' => readStore('settings')["u:$user"] ?? null];
+/** Was die Oberfläche über die angemeldete Person wissen muss */
+function account(?array $user): array {
+    if (!$user) return ['user' => null, 'settings' => null];
+    return ['user' => $user['name'], 'settings' => json_decode($user['settings'] ?? 'null', true)];
 }
 
-function saveSettings(string $user, $in): array {
+function invite(PDO $db, array $user): string {
+    $token = bin2hex(random_bytes(16));
+    run($db, 'DELETE FROM haltefinder_invites WHERE expires <= ?', [time()]);
+    run($db, 'INSERT INTO haltefinder_invites (token_hash, expires, created_by) VALUES (?, ?, ?)',
+        [hash('sha256', $token), time() + INVITE_SECONDS, $user['name']]);
+    return $token;
+}
+
+function joinByInvite(PDO $db, array $in): array {
+    [$name, $pin] = checkPerson($in['name'] ?? null, $in['pin'] ?? null);
+    $id = userKey($name);
+    $db->beginTransaction();
+    try {
+        // Löschen und Anlegen gehören zusammen: Der Link gilt einmal, bleibt aber gültig, wenn der Name vergeben ist.
+        if (!run($db, 'DELETE FROM haltefinder_invites WHERE token_hash = ? AND expires > ?', [hash('sha256', text($in['token'] ?? null, 100)), time()])->rowCount()) {
+            throw new ApiError('Diese Einladung ist abgelaufen oder wurde schon benutzt. Bitte lass dir eine neue schicken.', 410);
+        }
+        if (!run($db, 'INSERT IGNORE INTO haltefinder_users (id, name, pin_hash) VALUES (?, ?, ?)', [$id, $name, password_hash($pin, PASSWORD_DEFAULT)])->rowCount()) {
+            throw new ApiError('Diesen Benutzernamen gibt es schon. Bitte wähle einen anderen.', 409);
+        }
+        $db->commit();
+    } catch (Throwable $e) {
+        $db->rollBack();
+        throw $e;
+    }
+    return findUser($db, $id);
+}
+
+function changePin(PDO $db, array $user, $pin): array {
+    checkPerson($user['name'], $pin);
+    run($db, 'UPDATE haltefinder_users SET pin_hash = ? WHERE id = ?', [password_hash($pin, PASSWORD_DEFAULT), $user['id']]);
+    return findUser($db, $user['id']);
+}
+
+function saveSettings(PDO $db, array $user, $in): array {
     $in = is_array($in) ? $in : [];
     $categories = is_array($in['categories'] ?? null) ? $in['categories'] : [];
     $clean = [
@@ -149,13 +226,14 @@ function saveSettings(string $user, $in): array {
         'ahead' => ($in['ahead'] ?? true) !== false,
     ];
     if (!$clean['categories']) throw new ApiError('Mindestens eine Kategorie muss ausgewählt sein.', 422);
-    updateStore('settings', function (array &$all) use ($user, $clean) { $all["u:$user"] = $clean; });
+    run($db, 'UPDATE haltefinder_users SET settings = ? WHERE id = ?', [json_encode($clean, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $user['id']]);
     return $clean;
 }
 
-function text($value, int $max): string {
-    $value = is_string($value) ? trim($value) : '';
-    return preg_match('/^.{0,' . $max . '}/us', $value, $m) ? $m[0] : '';
+// ---------- Orte ----------
+function allStops(PDO $db): array {
+    return array_map(fn($p) => ['lat' => (float) $p['lat'], 'lng' => (float) $p['lng']] + $p,
+        run($db, 'SELECT id AS `row`, name, category, list, note, lat, lng FROM haltefinder_places ORDER BY position')->fetchAll());
 }
 
 function cleanPlace(array $in): array {
@@ -173,66 +251,74 @@ function cleanPlace(array $in): array {
         'note' => text($in['note'] ?? null, 1000), 'lat' => $lat, 'lng' => $lng];
 }
 
-function baseStops(): array {
-    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
-    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
-    return $stops;
-}
-
-function allStops(): array {
-    $changes = readStore('places');
-    $stops = [];
-    foreach (baseStops() as $stop) {
-        $row = (string) $stop['row'];
-        $stops[] = ['row' => $row] + ($changes[$row] ?? $stop);
-        unset($changes[$row]);
-    }
-    foreach ($changes as $row => $place) $stops[] = ['row' => (string) $row] + $place;
-    return $stops;
-}
-
 /** Neue Orte bringen ihre Kennung mit: Ein wiederholter Versuch im Funkloch erzeugt keine Dublette. */
-function savePlace($row, $place): array {
-    $row = is_string($row) ? $row : '';
-    $isNew = preg_match('/^neu-[0-9a-f]{32}$/D', $row) === 1;
-    if (!$isNew && !in_array($row, array_map('strval', array_column(baseStops(), 'row')), true)) {
+function savePlace(PDO $db, array $user, $id, $place): array {
+    $id = is_string($id) ? $id : '';
+    if (!preg_match('/^neu-[0-9a-f]{32}$/D', $id) && !run($db, 'SELECT 1 FROM haltefinder_places WHERE id = ?', [$id])->fetchColumn()) {
         throw new ApiError('Dieser Ort wurde nicht gefunden.', 404);
     }
-    $clean = cleanPlace(is_array($place) ? $place : []);
-    updateStore('places', function (array &$changes) use ($row, $clean) { $changes[$row] = $clean; });
-    return ['row' => $row] + $clean;
+    $p = cleanPlace(is_array($place) ? $place : []);
+    run($db, 'INSERT INTO haltefinder_places (id, name, category, list, note, lat, lng, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+        ON DUPLICATE KEY UPDATE name = VALUES(name), category = VALUES(category), list = VALUES(list), note = VALUES(note),
+        lat = VALUES(lat), lng = VALUES(lng), changed_by = VALUES(changed_by), changed_at = VALUES(changed_at)',
+        [$id, $p['name'], $p['category'], $p['list'], $p['note'], $p['lat'], $p['lng'], $user['name']]);
+    return ['row' => $id] + $p;
+}
+
+// ---------- Anfrage ----------
+function handle(): array {
+    $method = $_SERVER['REQUEST_METHOD'];
+    $input = [];
+    if ($method === 'POST') {
+        if (stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') !== 0) throw new ApiError('JSON erwartet.', 415);
+        $input = json_decode((string) file_get_contents('php://input', false, null, 0, 20000), true);
+        if (!is_array($input)) throw new ApiError('Ungültige Anfrage.', 400);
+    } elseif ($method !== 'GET') {
+        throw new ApiError('Methode nicht erlaubt.', 405);
+    }
+    $action = $method === 'GET' ? 'load' : ($input['action'] ?? '');
+
+    if (!is_file(CONFIG)) {
+        if ($action === 'load') return ['setup' => true];
+        if ($action !== 'setup') throw new ApiError('Die App ist noch nicht eingerichtet.', 503);
+        [$db, $config, $user] = setup($input);
+        startSession($user, $config['secret']);
+        return account($user);
+    }
+    if ($action === 'setup') throw new ApiError('Die App ist bereits eingerichtet.', 409);
+
+    $config = require CONFIG;
+    if (!is_array($config) || strlen($config['secret'] ?? '') < 32) throw new ApiError('config.php ist beschädigt.', 500);
+    $db = connect($config);
+    if ($action === 'login' || $action === 'join') {
+        $user = $action === 'join' ? joinByInvite($db, $input)
+            : login($db, text($input['user'] ?? null, 100), text($input['pin'] ?? null, 12));
+        startSession($user, $config['secret']);
+        return account($user);
+    }
+    if ($action === 'logout') {
+        setLoginCookie('', 1);
+        return account(null);
+    }
+    $user = currentUser($db, $config['secret']);
+    if ($action === 'load') return ['stops' => allStops($db)] + account($user);
+    if (!$user) throw new ApiError('Bitte zuerst anmelden.', 401);
+    if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
+    if ($action === 'settings') return ['settings' => saveSettings($db, $user, $input['settings'] ?? null)];
+    if ($action === 'invite') return ['token' => invite($db, $user)];
+    if ($action === 'pin') {
+        $user = changePin($db, $user, $input['pin'] ?? null);
+        startSession($user, $config['secret']); // dieses Handy bleibt angemeldet, alle anderen nicht
+        return account($user);
+    }
+    throw new ApiError('Unbekannte Aktion.', 400);
 }
 
 try {
-    $users = users();
-    $user = currentUser($users);
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        send(200, ['stops' => allStops()] + account($users, $user));
-        exit;
-    }
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new ApiError('Methode nicht erlaubt.', 405);
-    if (stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') !== 0) throw new ApiError('JSON erwartet.', 415);
-    $input = json_decode((string) file_get_contents('php://input', false, null, 0, 20000), true);
-    if (!is_array($input)) throw new ApiError('Ungültige Anfrage.', 400);
-    $action = $input['action'] ?? '';
-    if ($action === 'login') {
-        if (!$users) throw new ApiError('Noch keine Benutzer eingerichtet: config.sample.php als config.php kopieren und Benutzername mit PIN eintragen.', 503);
-        send(200, account($users, login($users, text($input['user'] ?? null, 100), text($input['pin'] ?? null, 12))));
-    } elseif ($action === 'logout') {
-        setLoginCookie('', 1);
-        send(200, account($users, null));
-    } elseif ($action !== 'save' && $action !== 'settings') {
-        throw new ApiError('Unbekannte Aktion.', 400);
-    } elseif ($user === null) {
-        throw new ApiError('Bitte zuerst anmelden.', 401);
-    } elseif ($action === 'save') {
-        send(200, ['stop' => savePlace($input['row'] ?? null, $input['place'] ?? null)]);
-    } else {
-        send(200, ['settings' => saveSettings($user, $input['settings'] ?? null)]);
-    }
+    send(200, handle());
 } catch (ApiError $e) {
     send($e->getCode(), ['error' => $e->getMessage()]);
 } catch (Throwable $e) {
-    error_log('Haltefinder: ' . $e);
+    error_log('Haltefinder: ' . get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
     send(500, ['error' => 'Interner Fehler. Details stehen im Fehlerprotokoll des Servers.']);
 }

@@ -74,6 +74,7 @@ async function api(body) {
 
 async function loadStops() {
   const data = await api();
+  if (data.setup) { openSetup(); return; }
   useAccount(data);
   const next = JSON.stringify(data.stops);
   if (next === snapshot) return;
@@ -254,6 +255,65 @@ async function login(event) {
   }
 }
 
+// ---------- Erster Aufruf ----------
+function openSetup() {
+  if ($('setupDialog').open) return;
+  $('mapCount').textContent = 'Noch nicht eingerichtet';
+  $('setupDialog').showModal();
+  if (!window.isSecureContext) {
+    $('setupMessage').textContent = 'Bitte öffne die Seite über https://, damit deine Zugangsdaten geschützt sind.';
+    $('setupSave').disabled = true;
+  }
+}
+
+async function setup(event) {
+  event.preventDefault();
+  $('setupMessage').textContent = '';
+  $('setupSave').disabled = true;
+  try {
+    useAccount(await api({ action: 'setup', database: $('setupDatabase').value, user: $('setupDbUser').value,
+      password: $('setupDbPassword').value, name: $('setupName').value, pin: $('setupPin').value }));
+    localStorage.setItem('haltefinder.user', user);
+    $('setupForm').reset();
+    $('setupDialog').close();
+    toast('Eingerichtet. Willkommen, ' + user + '!');
+    await loadStops();
+  } catch (e) {
+    if ($('setupDialog').open) $('setupMessage').textContent = e.message;
+    else toast(e.message);
+  } finally {
+    $('setupSave').disabled = false;
+  }
+}
+
+// ---------- Einladung annehmen ----------
+function openInvite() {
+  if (!/^#einladung=[0-9a-f]{32}$/.test(location.hash) || $('setupDialog').open) return;
+  if (user) { clearInvite(); toast('Du bist schon als ' + user + ' angemeldet.'); return; }
+  $('joinMessage').textContent = '';
+  if (!$('joinDialog').open) $('joinDialog').showModal();
+}
+
+const clearInvite = () => history.replaceState(null, '', location.pathname);
+
+async function join(event) {
+  event.preventDefault();
+  $('joinMessage').textContent = '';
+  $('joinSave').disabled = true;
+  try {
+    useAccount(await api({ action: 'join', token: location.hash.split('=')[1], name: $('joinName').value, pin: $('joinPin').value }));
+    localStorage.setItem('haltefinder.user', user);
+    clearInvite();
+    $('joinForm').reset();
+    $('joinDialog').close();
+    toast('Willkommen, ' + user + '!');
+  } catch (e) {
+    $('joinMessage').textContent = e.message;
+  } finally {
+    $('joinSave').disabled = false;
+  }
+}
+
 // ---------- Persönliche Einstellungen ----------
 const visibleStops = () => stops.filter(s => settings.categories.includes(s.category));
 
@@ -300,10 +360,44 @@ function fillSettings() {
   $('settingCount').value = settings.count;
   $('settingTheme').value = settings.theme;
   $('settingAhead').checked = settings.ahead;
+  $('pinForm').hidden = !user;
+}
+
+async function shareInvite() {
+  $('memberMessage').textContent = '';
+  $('inviteButton').disabled = true;
+  try {
+    const { token } = await api({ action: 'invite' });
+    const url = location.origin + location.pathname + '#einladung=' + token;
+    $('inviteLink').value = url;
+    $('inviteBox').hidden = false; // bleibt sichtbar, falls das Teilen nicht klappt
+    if (navigator.share) await navigator.share({ title: 'Mein Haltefinder', text: 'Einladung zum Haltefinder', url }).catch(() => {});
+    else await navigator.clipboard.writeText(url).then(() => toast('Link kopiert'), () => {});
+  } catch (e) {
+    $('memberMessage').textContent = e.message;
+  } finally {
+    $('inviteButton').disabled = false;
+  }
+}
+
+async function changePin(event) {
+  event.preventDefault();
+  $('memberMessage').textContent = '';
+  $('pinSave').disabled = true;
+  try {
+    await api({ action: 'pin', pin: $('newPin').value });
+    $('newPin').value = '';
+    toast('PIN geändert');
+  } catch (e) {
+    $('memberMessage').textContent = e.message;
+  } finally {
+    $('pinSave').disabled = false;
+  }
 }
 
 function openSettings() {
-  $('settingsMessage').textContent = '';
+  $('settingsMessage').textContent = $('memberMessage').textContent = $('newPin').value = '';
+  $('inviteBox').hidden = true;
   fillSettings();
   $('settingsDialog').showModal();
   $('settingsDialog').scrollTop = 0;
@@ -344,6 +438,9 @@ function initSettings() {
   $('settingsForm').addEventListener('submit', e => e.preventDefault());
   $('settingsDialog').addEventListener('close', () => { if (searchId) search(); });
   $('accountButton').addEventListener('click', switchAccount);
+  $('inviteButton').addEventListener('click', shareInvite);
+  $('inviteLink').addEventListener('focus', e => e.target.select());
+  $('pinForm').addEventListener('submit', changePin);
   darkMode.addEventListener('change', applyTheme);
 }
 
@@ -441,11 +538,15 @@ async function start() {
   $('pickerGpsButton').addEventListener('click', pickGPS);
   $('placeForm').addEventListener('submit', savePlace);
   $('loginForm').addEventListener('submit', login);
+  $('setupForm').addEventListener('submit', setup);
+  $('joinForm').addEventListener('submit', join);
+  window.addEventListener('hashchange', openInvite);
+  $('setupDialog').addEventListener('cancel', e => e.preventDefault());
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
   // Änderungen anderer Geräte übernehmen, sobald die App wieder in den Vordergrund kommt.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStops().catch(() => {}); });
   startGPS();
-  try { await loadStops(); } catch (e) {
+  try { await loadStops(); openInvite(); } catch (e) {
     $('mapCount').textContent = 'Orte nicht geladen';
     toast(e.message);
   }

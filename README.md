@@ -1,7 +1,7 @@
 # Mein Haltefinder
 
 Rastplätze und Stopps unterwegs finden: Karte, die nächsten 5 Stopps in Fahrtrichtung, eigene Orte auf allen Geräten.
-Nachbau der gleichnamigen Google-Apps-Script-App für normalen Webspace mit PHP (z. B. cPanel). Keine Datenbank, kein Build.
+Nachbau der gleichnamigen Google-Apps-Script-App für normalen Webspace mit PHP (z. B. cPanel). MySQL-Datenbank, kein Build.
 
 Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet sie wie eine App.
 
@@ -10,7 +10,7 @@ Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet
 **In cPanel**
 
 1. Unter „FTP-Konten“ ein eigenes Konto anlegen, dessen Verzeichnis der Zielordner ist (z. B. `public_html/haltefinder`).
-2. Im Zielordner eine Datei `config.php` anlegen (Vorlage: `config.sample.php`) und je Person Benutzername und PIN eintragen.
+2. Unter „MySQL-Datenbanken“ eine Datenbank und einen Benutzer anlegen und den Benutzer der Datenbank mit allen Rechten zuordnen.
 
 **In GitHub** unter Settings → Secrets and variables → Actions
 
@@ -22,10 +22,13 @@ Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet
 | Variable | `FTP_DIR` | `.` wenn das Konto direkt im Zielordner landet, sonst der Pfad |
 | Variable | `APP_URL` | `https://…` der App; optional, prüft nach dem Upload die Live-Seite |
 
-**Auf jedem Handy** die Seite über https:// öffnen (sonst kein Standort), unter „Einstellungen“ mit Benutzername und
-PIN anmelden. Das Handy bleibt ein Jahr angemeldet.
+**Erster Aufruf:** Nach dem ersten Upload die Seite über https:// öffnen. Die App fragt nach Datenbank, erstem Benutzernamen und PIN,
+legt die Tabellen an, übernimmt die 254 Orte und schreibt `config.php`. Danach ist die Einrichtung gesperrt.
 
-Benötigt PHP 7.4 oder neuer.
+**Weitere Personen:** Jeder Angemeldete kann unter „Einstellungen“ → „Person einladen“ einen Link teilen (7 Tage gültig, für eine Person).
+Eine Admin-Rolle gibt es nicht. Jedes Handy bleibt ein Jahr angemeldet.
+
+Benötigt PHP 7.4 oder neuer mit `pdo_mysql` und MySQL/MariaDB. Liegt die Datenbank nicht auf demselben Server, nach der Einrichtung `host` in `config.php` ändern.
 
 ## Release
 
@@ -33,10 +36,11 @@ Jede Änderung auf `main` läuft automatisch durch: Tests → Paket bauen → FT
 Das erste Release ist `v1.0.0`, danach steigt die letzte Stelle. Für größere Sprünge: Actions → Release → „Run workflow“ → `minor` oder `major`.
 Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dateien lösen nichts aus.
 
-- Der Upload löscht auf dem Server nichts. `config.php` und `storage/` bleiben unangetastet.
+- Der Upload löscht auf dem Server nichts. `config.php` und die Datenbank bleiben unangetastet.
 - **Zurück zu einer alten Version:** die Änderung auf `main` per Revert zurücknehmen, oder das ZIP eines Releases im cPanel-Dateimanager entpacken.
-- **Sicherung der Orte:** `storage/places.php` herunterladen.
-- **Jemanden überall abmelden:** PIN in `config.php` ändern oder die Zeile entfernen.
+- **Sicherung der Orte:** in phpMyAdmin die Tabellen `haltefinder_*` exportieren.
+- **Person entfernen** (auch bei vergessener PIN, danach neu einladen): in phpMyAdmin die Zeile in `haltefinder_users` löschen.
+- **Neu einrichten:** `config.php` löschen und die Seite sofort neu öffnen; vorhandene Orte bleiben erhalten.
 
 ## Aufbau
 
@@ -44,9 +48,8 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 | --- | --- |
 | `index.html`, `css/style.css`, `icon.svg` | Oberfläche |
 | `js/app.js`, `js/search.js` | Bedienung, GPS und Karten; Suche |
-| `api.php` | Orte lesen, anmelden, speichern |
-| `data/stops.json` | Grundbestand, 254 Orte, Export aus dem Original vom 30.12.2026 |
-| `storage/` | wird beim ersten Speichern angelegt: Orte, Einstellungen, Anmeldeversuche |
+| `api.php` | Einrichtung, Anmeldung, Einladungen, Orte |
+| `data/stops.json` | Grundbestand für die Einrichtung, 254 Orte, Export aus dem Original vom 30.12.2026 |
 | `vendor/` | Leaflet 1.9.4, Schrift Overpass (OFL) |
 | `scripts/`, `.github/workflows/` | Bauen, Hochladen, Tests und Release |
 
@@ -66,5 +69,5 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 
 ## Entwicklung
 
-    npm start      # http://localhost:8080
-    npm test       # Suche und api.php (Node 20+, PHP)
+    npm start      # http://localhost:8080, braucht MySQL auf localhost
+    npm test       # Suche und api.php (Node 20+, PHP; Datenbank haltefinder_test, Benutzer und Passwort „test“ auf 127.0.0.1)

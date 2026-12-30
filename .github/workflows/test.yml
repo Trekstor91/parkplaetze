@@ -12,6 +12,16 @@ jobs:
     strategy:
       matrix:
         php: ['7.4', '8.4'] # älteste und neueste unterstützte Fassung
+    services:
+      mariadb:
+        image: mariadb:10.6
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: haltefinder_test
+          MARIADB_USER: test
+          MARIADB_PASSWORD: test
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 3s --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -19,8 +29,8 @@ jobs:
           node-version: 22
       - name: PHP bereitstellen
         run: |
-          docker pull -q php:${{ matrix.php }}-cli
-          printf '#!/bin/sh\nexec docker run --rm --init --network host -u "$(id -u):$(id -g)" -e PHP_CLI_SERVER_WORKERS -v /tmp:/tmp php:${{ matrix.php }}-cli php "$@"\n' > "$RUNNER_TEMP/php"
+          printf 'FROM php:${{ matrix.php }}-cli\nRUN docker-php-ext-install pdo_mysql\n' | docker build -q -t php-test -
+          printf '#!/bin/sh\nexec docker run --rm --init --network host -u "$(id -u):$(id -g)" -e PHP_CLI_SERVER_WORKERS -v /tmp:/tmp php-test php "$@"\n' > "$RUNNER_TEMP/php"
           chmod +x "$RUNNER_TEMP/php"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: php -v

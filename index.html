@@ -95,6 +95,46 @@
     <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung</label>
     <p class="message" id="settingsMessage" role="alert"></p>
   </form>
+  <form id="pinForm" class="member" hidden>
+    <h3>Person einladen</h3>
+    <p class="hint">Der Link gilt 7 Tage und für eine Person. Sie wählt Benutzername und PIN selbst.</p>
+    <button type="button" class="button" id="inviteButton">Einladung teilen</button>
+    <label id="inviteBox" hidden>Einladungslink <input id="inviteLink" type="text" readonly></label>
+    <h3>Eigene PIN ändern</h3>
+    <label>Neue PIN (4 bis 12 Ziffern) <input id="newPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <p class="message" id="memberMessage" role="alert"></p>
+    <button type="submit" class="button" id="pinSave">PIN ändern</button>
+  </form>
+</dialog>
+
+<dialog id="setupDialog" aria-labelledby="setupTitle">
+  <form id="setupForm">
+    <div class="dialog-head"><h2 id="setupTitle">Haltefinder einrichten</h2></div>
+    <h3>Datenbank</h3>
+    <p class="hint">Lege in cPanel unter „MySQL-Datenbanken“ eine Datenbank und einen Benutzer mit allen Rechten an und trage beides hier ein.</p>
+    <label>Name der Datenbank <input id="setupDatabase" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>Datenbank-Benutzer <input id="setupDbUser" type="text" maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>Datenbank-Passwort <input id="setupDbPassword" type="password" autocomplete="off"></label>
+    <h3>Erster Benutzer</h3>
+    <p class="hint">Damit meldest du dich an. Weitere Personen lädst du später in den Einstellungen ein.</p>
+    <label>Benutzername <input id="setupName" type="text" maxlength="100" autocomplete="username" autocorrect="off" spellcheck="false" required></label>
+    <label>PIN (4 bis 12 Ziffern) <input id="setupPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <div class="dialog-foot">
+      <p class="message" id="setupMessage" role="alert"></p>
+      <button type="submit" class="button signal" id="setupSave">Einrichten</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="joinDialog" aria-labelledby="joinTitle">
+  <form id="joinForm">
+    <div class="dialog-head"><h2 id="joinTitle">Du bist eingeladen</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <p>Wähle einen Benutzernamen und eine PIN. Dann kannst du Orte hinzufügen und ändern.</p>
+    <label>Benutzername <input id="joinName" type="text" maxlength="100" autocomplete="username" autocorrect="off" spellcheck="false" required></label>
+    <label>PIN (4 bis 12 Ziffern) <input id="joinPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <p class="message" id="joinMessage" role="alert"></p>
+    <button type="submit" class="button signal" id="joinSave">Mitmachen</button>
+  </form>
 </dialog>
 
 <p class="toast" id="toast" role="status" hidden></p>
