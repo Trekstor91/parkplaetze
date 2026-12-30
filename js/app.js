@@ -1,20 +1,36 @@
-import { CATEGORIES, DEFAULT_LIST, bearing, createBackend, distanceKm, mapsUrl } from './backend.js';
+import { CATEGORIES, NAVIGATION, bearing, distanceKm, findNextStops } from './search.js';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
 const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_OPTIONS = { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>' };
 const GERMANY = [51.2, 10.4];
-const SYMBOLS = { 'Tank&Rast': '⛽', 'Raststätte mit WC': '☕', 'Parkplatz mit WC': '🚻', 'Parkplatz ohne WC': '🅿️',
-  'Schnellrestaurants': '🍔', 'WC / Wickeln': '🚻', 'Baby / Wickelstation': '👶', 'Bäckerei & Sonstige Läden': 'ℹ️' };
+const DEFAULT_LIST = 'Eigene Ergänzungen';
+const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true };
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+const SIGN_ZOOM = 9; // ab hier Schilder statt Punkte
 
-let backend = null, current = null, heading = null, watchId = null, previousFix = null;
-let map = null, userMarker = null, markerLayer = null, mapFitted = false;
-let pickerMap = null, pickerMarker = null, placeGPS = null, editingRow = null, searchId = 0;
+const line = d => `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+const letters = (t, size) => `<text x="12" y="${12 + size * 0.36}" text-anchor="middle" font-size="${size}" font-weight="800" fill="currentColor" font-family="Overpass,sans-serif">${t}</text>`;
+const STYLES = {
+  'Tank&Rast': ['#00539f', line('M5 21V4h9v17M3 21h13M5 10h9M14 12h2.5v5a1.7 1.7 0 0 0 3.5 0V9l-3-3')],
+  'Raststätte mit WC': ['#6a3d9a', line('M4 9h12v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 10h2a2.5 2.5 0 0 1 0 6h-2M8 3v2M12 3v2')],
+  'Parkplatz mit WC': ['#12734f', letters('P', 23)],
+  'Parkplatz ohne WC': ['#5b6770', letters('P', 23)],
+  'Schnellrestaurants': ['#b84a0e', line('M4 10a8 6 0 0 1 16 0zM3 14h18M4 18h16a3 3 0 0 1-3 2.5H7A3 3 0 0 1 4 18z')],
+  'WC / Wickeln': ['#0b7285', letters('WC', 14)],
+  'Baby / Wickelstation': ['#ad2468', line('M8 10h8v9a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2zM7 10h10M10 10V7l2-4 2 4v3M8 15h3')],
+  'Bäckerei & Sonstige Läden': ['#7d5a00', line('M5 8h14l1 13H4zM9 11V6a3 3 0 0 1 6 0v5')],
+};
 
-const setStatus = text => { $('status').textContent = text; };
+let stops = [], snapshot = '', user = null, category = 'Alle';
+let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
+let current = null, heading = null, watchId = null, previousFix = null, searchId = 0;
+let map = null, userMarker = null, markerLayer = null;
+let pickerMap = null, pickerMarker = null, picked = null, editingRow = null, afterLogin = null, toastTimer;
+
 const coords = (p, digits) => p.lat.toFixed(digits) + ', ' + p.lng.toFixed(digits);
-const visibleNote = note => String(note || '').split(/\s*\|\s*Auch enthalten in:/i)[0].replace(/^Auch enthalten in:.*$/i, '').trim();
+const setStatus = text => { $('status').textContent = text; };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -23,52 +39,49 @@ function element(tag, className, text) {
   return node;
 }
 
-function navLink(className, href, text) {
-  const a = element('a', className, text);
-  a.href = href; a.target = '_blank'; a.rel = 'noopener';
+function pictogram(name) {
+  const [color, shape] = STYLES[name] || STYLES['Bäckerei & Sonstige Läden'];
+  const node = element('span', 'pict');
+  node.style.setProperty('--c', color);
+  node.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + shape + '</svg>';
+  return node;
+}
+
+function navLink(p) {
+  const app = NAVIGATION[settings.navigation], a = element('a', 'button', 'Mit ' + app.name + ' navigieren');
+  a.href = app.url(encodeURIComponent(p.lat + ',' + p.lng)); a.target = '_blank'; a.rel = 'noopener';
   return a;
 }
 
-function fillSelect(select, values, first) {
-  const previous = select.value;
-  select.replaceChildren(...(first ? [first] : []), ...values.map(v => new Option(v, v)));
-  if ([...select.options].some(o => o.value === previous)) select.value = previous;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000);
 }
 
-// ---------- Seitenbereiche ----------
-function showPage(id) {
-  $('addPage').classList.toggle('page-hidden', id !== 'addPage');
-  $('stopsPage').classList.toggle('page-hidden', id !== 'stopsPage');
-  if (!id) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-  $(id).scrollIntoView({ behavior: 'smooth', block: 'start' });
-  if (id === 'addPage') initPlacePicker();
+// ---------- Server ----------
+async function api(body) {
+  let response;
+  try {
+    response = await fetch('api.php', { cache: 'no-store', signal: AbortSignal.timeout(15000),
+      ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  } catch { throw new Error('Keine Verbindung zum Server. Bitte erneut versuchen.'); }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw Object.assign(new Error(data?.error || 'Serverfehler (' + response.status + ').'), { status: response.status });
+  return data;
 }
 
-function resetForm(place) {
-  editingRow = place ? place.row : null;
-  document.querySelector('#quickAddForm h2').textContent = place ? 'Standort bearbeiten' : 'Neuen Ort hinzufügen';
-  $('savePlaceButton').textContent = place ? 'Änderungen speichern' : '＋ Platz speichern';
-  $('newPlaceName').value = place?.name || '';
-  $('newPlaceCategory').value = place?.category || '';
-  $('newPlaceList').value = place?.list || DEFAULT_LIST;
-  $('newPlaceNote').value = place?.note || '';
-  $('newPlaceCoords').textContent = 'Noch kein Standort ausgewählt. Du kannst GPS übernehmen oder direkt auf der Karte tippen.';
-  placeGPS = null;
-  if (pickerMarker) { pickerMarker.remove(); pickerMarker = null; }
-}
-
-function openAddPage() {
-  resetForm(null);
-  $('savePlaceStatus').textContent = 'Der Platz wird auf diesem Gerät gespeichert und auf der Karte angezeigt.';
-  showPage('addPage');
-  if (current) pickerMap?.setView([current.lat, current.lng], 14);
-}
-
-function openEditPage(place) {
-  resetForm(place);
-  $('savePlaceStatus').textContent = 'Die Änderung wird auf diesem Gerät gespeichert.';
-  showPage('addPage');
-  setPickerLocation(place.lat, place.lng, true);
+async function loadStops() {
+  const data = await api();
+  useAccount(data);
+  const next = JSON.stringify(data.stops);
+  if (next === snapshot) return;
+  const first = !snapshot;
+  snapshot = next;
+  stops = data.stops;
+  drawMarkers();
+  if (first) fitMap();
 }
 
 // ---------- GPS ----------
@@ -80,235 +93,361 @@ function updateHeading(p, now, lat, lng) {
   if (!previousFix || moved > 8 || elapsed > 12) previousFix = { lat, lng, time: now };
 }
 
+const compass = degrees => ['Nord', 'Nordost', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nordwest'][Math.round(degrees / 45) % 8];
+
+function onPosition(p) {
+  const first = !current, lat = p.coords.latitude, lng = p.coords.longitude;
+  updateHeading(p, Date.now(), lat, lng);
+  current = { lat, lng };
+  drawUser();
+  $('position').textContent = coords(current, 5) + ' (auf ca. ' + Math.round(p.coords.accuracy || 0) + ' m genau)';
+  $('gpsmeta').textContent = heading === null ? 'Fahrtrichtung noch nicht erkannt' : 'Fahrtrichtung ' + compass(heading) + ', ' + Math.round(heading) + '°';
+  $('gpsButton').disabled = false;
+  if (first) setStatus('Standort gefunden.');
+}
+
+function onPositionError(e) {
+  $('gpsButton').disabled = false;
+  const text = { 1: 'Standortfreigabe verweigert. Bitte die Standortberechtigung im Browser erlauben.',
+    2: 'Standort derzeit nicht verfügbar. Bitte GPS prüfen.', 3: 'GPS-Zeitüberschreitung. Bitte erneut versuchen.' }[e.code] || e.message;
+  $('gpsmeta').textContent = text;
+  if (!current) setStatus(text);
+  // Nach einer Ablehnung liefert die Beobachtung nichts mehr; der nächste Tipp startet sie neu.
+  if (e.code === 1 && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+}
+
 function startGPS() {
+  if (!window.isSecureContext) { setStatus('Der Standort funktioniert nur, wenn die Seite über https:// geöffnet wird.'); return; }
   if (!navigator.geolocation) { setStatus('Dieser Browser unterstützt keine Standortbestimmung.'); return; }
-  setStatus('GPS wird gesucht …');
   $('gpsButton').disabled = true;
-  const success = p => {
-    const lat = p.coords.latitude, lng = p.coords.longitude;
-    updateHeading(p, Date.now(), lat, lng);
-    current = { lat, lng };
-    updateUserMarker();
-    $('position').textContent = coords(current, 5);
-    $('gpsmeta').textContent = 'GPS-Genauigkeit ca. ' + Math.round(p.coords.accuracy || 0) + ' m · ' + (heading === null
-      ? 'Fahrtrichtung nicht erkannt · Suche nach Entfernung möglich' : 'Fahrtrichtung erkannt: ' + Math.round(heading) + '°');
-    setStatus(heading === null ? 'Standort gefunden. Du kannst Stopps nach Entfernung suchen.'
-      : 'Standort und Fahrtrichtung erkannt. Du kannst suchen.');
-    $('gpsButton').disabled = false;
-  };
-  const failure = e => {
-    $('gpsButton').disabled = false;
-    setStatus('GPS-Fehler: ' + ({ 1: 'Standortfreigabe verweigert. Bitte die Standortberechtigung im Browser erlauben.',
-      2: 'Standort derzeit nicht verfügbar. Bitte GPS prüfen.', 3: 'GPS-Zeitüberschreitung. Bitte erneut versuchen.' }[e.code] || e.message));
-    // Nach einer Ablehnung liefert die Beobachtung nichts mehr; der nächste Tipp startet sie neu.
-    if (e.code === 1 && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
-  };
   const options = { enableHighAccuracy: true, timeout: 20000 };
-  if (watchId === null) watchId = navigator.geolocation.watchPosition(success, failure, { ...options, maximumAge: 3000 });
-  else navigator.geolocation.getCurrentPosition(success, failure, { ...options, maximumAge: 0 });
+  if (watchId === null) watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, { ...options, maximumAge: 3000 });
+  else navigator.geolocation.getCurrentPosition(onPosition, onPositionError, { ...options, maximumAge: 0 });
 }
 
 // ---------- Suche ----------
-async function searchStops() {
-  const root = $('results'), count = $('count'), button = $('nextStopsButton');
-  if (!current) {
-    root.textContent = 'Bitte zuerst oben „Standort ermitteln / aktualisieren“ antippen.';
-    count.textContent = 'Standort fehlt';
-    setStatus('Bitte zuerst den Standort ermitteln.');
-    return;
+async function search() {
+  if (!current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
+  if (!stops.length) {
+    try { await loadStops(); } catch (e) { setStatus('Die Orte konnten nicht geladen werden. ' + e.message); return; }
   }
   const id = ++searchId; // nur die jüngste Suche darf anzeigen
-  root.textContent = 'Suche läuft …'; count.textContent = 'Suche …'; button.disabled = true;
+  setStatus('Suche läuft …');
+  $('searchButton').disabled = true;
+  $('board').setAttribute('aria-busy', 'true');
   try {
-    const data = await backend.findNextStops(current.lat, current.lng, heading, $('category').value);
-    if (id === searchId) renderResults(data);
+    const result = await findNextStops(visibleStops(), { ...current, heading: settings.ahead ? heading : null, category, count: settings.count });
+    if (id === searchId) { renderResults(result); $('board').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
   } catch (e) {
-    if (id !== searchId) return;
-    setStatus('Suchfehler: ' + e.message);
-    root.textContent = 'Die Suche ist fehlgeschlagen: ' + e.message;
-    count.textContent = 'Fehler';
+    if (id === searchId) setStatus('Die Suche ist fehlgeschlagen: ' + e.message);
   } finally {
-    if (id === searchId) button.disabled = false;
+    if (id === searchId) { $('searchButton').disabled = false; $('board').removeAttribute('aria-busy'); }
   }
 }
 
-function renderResults({ stops, message, headingAvailable, geocodedCount }) {
-  const root = $('results');
-  root.replaceChildren();
-  $('count').textContent = stops.length + ' von 5';
-  if (!stops.length) { root.textContent = message; setStatus(message); return; }
-  setStatus((headingAvailable ? 'Fahrtrichtung berücksichtigt. ' : 'Fahrtrichtung nicht erkannt – Sortierung nach Entfernung. ')
-    + geocodedCount + ' geprüfte Orte.');
-  stops.forEach((s, i) => {
-    const item = element('div', 'result'), note = visibleNote(s.note);
-    item.append(element('h3', '', (i + 1) + '. ' + s.name), element('div', 'meta', s.category),
-      element('div', 'metric', s.distanceText + ' · ' + s.durationText));
-    if (note) item.append(element('div', 'meta', note));
-    item.append(navLink('nav', s.mapsUrl, '🧭 In Google Maps navigieren'));
-    root.append(item);
-  });
-  if (stops.some(s => s.routeAvailable)) {
-    const source = element('div', 'small', 'Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS, ');
-    source.append(navLink('', 'https://www.openstreetmap.org/copyright', '© OpenStreetMap-Mitwirkende'));
-    root.append(source);
-  }
+function renderResults(result) {
+  const where = result.headingAvailable ? 'In Fahrtrichtung ' + compass(heading) : settings.ahead ? 'In alle Richtungen, weil die Fahrtrichtung noch nicht erkannt ist' : 'In alle Richtungen';
+  setStatus(result.stops.length ? where + (category === 'Alle' ? '' : ', nur ' + category) + '.' : result.message);
+  $('searchButton').textContent = 'Neu suchen';
+  $('source').hidden = !result.stops.some(s => s.routeAvailable);
+  $('results').replaceChildren(...result.stops.map(s => {
+    const item = element('li', 'stop'), head = element('div', 'stop-head');
+    head.append(pictogram(s.category), element('h3', '', s.name));
+    if (s.routeAvailable) head.append(element('span', 'distance', s.distanceText), element('span', 'about', s.category), element('span', 'time', s.durationText));
+    else head.append(element('span'), element('span', 'about', s.category), element('span', 'air', s.distanceText + ', Fahrzeit nicht verfügbar'));
+    if (s.note) head.append(element('span', 'note', s.note));
+    item.append(head, navLink(s));
+    return item;
+  }));
+}
+
+// ---------- Kategorien ----------
+function drawCategories() {
+  $('categories').replaceChildren(...['Alle', ...settings.categories].map(name => {
+    const chip = element('button', 'chip');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', name === category);
+    if (name !== 'Alle') chip.append(pictogram(name));
+    chip.append(name);
+    chip.addEventListener('click', () => {
+      category = name;
+      [...$('categories').children].forEach(c => c.setAttribute('aria-pressed', c === chip));
+      drawMarkers();
+      if (searchId) search();
+    });
+    return chip;
+  }));
 }
 
 // ---------- Übersichtskarte ----------
 function initMap() {
   if (!L) { $('mapCount').textContent = 'Karte nicht geladen'; return; }
-  map = L.map('haltefinderMap').setView(GERMANY, 6);
+  map = L.map('map').setView(GERMANY, 6);
   L.tileLayer(TILES, TILE_OPTIONS).addTo(map);
   markerLayer = L.layerGroup().addTo(map);
+  const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
+  map.on('zoomend', size);
+  size();
 }
 
-function updateUserMarker() {
+function drawUser() {
   if (!map) return;
   const point = [current.lat, current.lng];
   if (userMarker) userMarker.setLatLng(point);
-  else userMarker = L.circleMarker(point, { radius: 9, color: '#fff', weight: 3, fillColor: '#1688ff', fillOpacity: 1 })
-    .addTo(map).bindPopup('<b>Dein aktueller Standort</b>');
+  else userMarker = L.circleMarker(point, { radius: 10, color: '#17232c', weight: 3, fillColor: '#ffcc00', fillOpacity: 1 }).addTo(map).bindPopup('Dein Standort');
 }
 
-function popupContent(p) {
-  const box = element('div'), note = visibleNote(p.note), edit = element('button', 'map-edit', '✏️ Standort bearbeiten');
+function popup(p) {
+  const box = document.createDocumentFragment(), edit = element('button', 'button', 'Ort bearbeiten');
   edit.type = 'button';
-  edit.addEventListener('click', () => openEditPage(p));
-  box.append(element('b', '', p.name), element('br'), p.category);
-  if (note) box.append(element('br'), note);
-  box.append(element('br'), element('small', '', coords(p, 5)), element('br'),
-    navLink('map-nav', mapsUrl(p.lat, p.lng), '🧭 Navigation starten'), edit);
-  return box;
+  edit.addEventListener('click', () => withLogin(() => openPlace(p)));
+  box.append(element('h3', '', p.name), element('span', '', p.category));
+  if (p.note) box.append(element('span', '', p.note));
+  box.append(navLink(p), edit);
+  const content = element('div');
+  content.style.display = 'contents';
+  content.append(box);
+  return content;
 }
 
-function drawMapMarkers() {
-  const category = $('category').value;
-  const items = backend.getMapStops().filter(p => category === 'Alle' || p.category === category);
+function drawMarkers() {
+  const items = visibleStops().filter(p => category === 'Alle' || p.category === category);
   if (!map) return;
   $('mapCount').textContent = items.length + ' Orte';
   markerLayer.clearLayers();
   for (const p of items) {
-    const icon = L.divIcon({ className: '', html: '<div class="map-pin">' + (SYMBOLS[p.category] || 'ℹ️') + '</div>',
-      iconSize: [32, 36], iconAnchor: [16, 30], popupAnchor: [0, -28] });
-    L.marker([p.lat, p.lng], { icon, title: p.name }).bindPopup(() => popupContent(p)).addTo(markerLayer);
+    const icon = L.divIcon({ className: 'marker', html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
+    L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name }).bindPopup(() => popup(p)).addTo(markerLayer);
   }
-  if (!mapFitted && items.length) {
-    const bounds = L.latLngBounds(items.map(p => [p.lat, p.lng]));
-    if (current) bounds.extend([current.lat, current.lng]);
-    map.fitBounds(bounds, { padding: [22, 22], maxZoom: 12 });
-    mapFitted = true;
+}
+
+function fitMap() {
+  if (map && stops.length) map.fitBounds(L.latLngBounds(stops.map(p => [p.lat, p.lng])), { padding: [22, 22], maxZoom: 12 });
+}
+
+// ---------- Anmelden ----------
+function withLogin(action) {
+  if (user) { action(); return; }
+  afterLogin = action;
+  $('loginMessage').textContent = '';
+  $('loginUser').value = localStorage.getItem('haltefinder.user') || '';
+  $('loginPin').value = '';
+  $('loginDialog').showModal();
+  $($('loginUser').value ? 'loginPin' : 'loginUser').focus();
+}
+
+async function login(event) {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button) button.disabled = true;
+  try {
+    useAccount(await api({ action: 'login', user: $('loginUser').value, pin: $('loginPin').value }));
+    localStorage.setItem('haltefinder.user', user);
+    $('loginDialog').close();
+    afterLogin?.();
+  } catch (e) {
+    $('loginMessage').textContent = e.message;
+    $('loginPin').value = '';
+    $('loginPin').focus();
+  } finally {
+    if (button) button.disabled = false;
   }
+}
+
+// ---------- Persönliche Einstellungen ----------
+const visibleStops = () => stops.filter(s => settings.categories.includes(s.category));
+
+function applyTheme() {
+  const theme = settings.theme === 'auto' ? (darkMode.matches ? 'dark' : 'light') : settings.theme;
+  document.documentElement.dataset.theme = theme;
+}
+
+function applySettings(next) {
+  settings = { ...DEFAULTS, ...next };
+  localStorage.setItem('haltefinder.settings', JSON.stringify(settings));
+  localStorage.setItem('haltefinder.theme', settings.theme);
+  if (!settings.categories.includes(category)) category = 'Alle';
+  applyTheme();
+  drawCategories();
+  drawMarkers();
+}
+
+/** Übernimmt Anmeldestand und Einstellungen vom Server. */
+function useAccount(account) {
+  user = account.user;
+  if (account.settings) {
+    if (JSON.stringify(account.settings) !== JSON.stringify(settings)) applySettings(account.settings);
+  } else if (user) storeSettings(); // erste Anmeldung: Einstellungen dieses Handys mitnehmen
+  if ($('settingsDialog').open) fillSettings();
+}
+
+async function storeSettings() {
+  if (!user) return;
+  try {
+    await api({ action: 'settings', settings });
+    $('settingsMessage').textContent = '';
+  } catch (e) {
+    $('settingsMessage').textContent = 'Nur auf diesem Handy gespeichert. ' + e.message;
+  }
+}
+
+function fillSettings() {
+  $('accountText').textContent = user ? 'Angemeldet als ' + user + '. Die Einstellungen gelten auf allen deinen Handys.'
+    : 'Nicht angemeldet. Die Einstellungen gelten nur auf diesem Handy.';
+  $('accountButton').textContent = user ? 'Abmelden' : 'Anmelden';
+  document.querySelectorAll('#settingsCategories input').forEach(i => { i.checked = settings.categories.includes(i.value); });
+  $('settingNavigation').value = settings.navigation;
+  $('settingCount').value = settings.count;
+  $('settingTheme').value = settings.theme;
+  $('settingAhead').checked = settings.ahead;
+}
+
+function openSettings() {
+  $('settingsMessage').textContent = '';
+  fillSettings();
+  $('settingsDialog').showModal();
+  $('settingsDialog').scrollTop = 0;
+}
+
+function changeSettings() {
+  const categories = [...document.querySelectorAll('#settingsCategories input:checked')].map(i => i.value);
+  if (!categories.length) {
+    fillSettings();
+    $('settingsMessage').textContent = 'Mindestens eine Kategorie muss ausgewählt sein.';
+    return;
+  }
+  $('settingsMessage').textContent = '';
+  applySettings({ categories, navigation: $('settingNavigation').value, count: Number($('settingCount').value),
+    theme: $('settingTheme').value, ahead: $('settingAhead').checked });
+  storeSettings();
+}
+
+async function switchAccount() {
+  if (!user) { withLogin(() => {}); return; }
+  try {
+    await api({ action: 'logout' });
+    user = null;
+    fillSettings();
+  } catch (e) { $('settingsMessage').textContent = e.message; }
+}
+
+function initSettings() {
+  $('settingsCategories').append(...CATEGORIES.map(name => {
+    const label = element('label', 'check'), input = element('input');
+    input.type = 'checkbox'; input.value = name;
+    label.append(input, pictogram(name), name);
+    return label;
+  }));
+  $('settingNavigation').replaceChildren(...Object.entries(NAVIGATION).map(([key, app]) => new Option(app.name, key)));
+  $('settingsButton').addEventListener('click', openSettings);
+  $('settingsForm').addEventListener('change', changeSettings);
+  $('settingsForm').addEventListener('submit', e => e.preventDefault());
+  $('settingsDialog').addEventListener('close', () => { if (searchId) search(); });
+  $('accountButton').addEventListener('click', switchAccount);
+  darkMode.addEventListener('change', applyTheme);
 }
 
 // ---------- Ort hinzufügen / bearbeiten ----------
-function initPlacePicker() {
-  if (!L) return;
-  if (pickerMap) { pickerMap.invalidateSize(); return; }
-  pickerMap = L.map('placePickerMap').setView(current ? [current.lat, current.lng] : GERMANY, current ? 14 : 6);
-  L.tileLayer(TILES, TILE_OPTIONS).addTo(pickerMap);
-  pickerMap.on('click', e => { const p = e.latlng.wrap(); setPickerLocation(p.lat, p.lng, false); });
+const newRow = () => 'neu-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+function openPlace(place) {
+  editingRow = place?.row || newRow();
+  $('placeTitle').textContent = place ? 'Ort bearbeiten' : 'Ort hinzufügen';
+  $('placeSave').textContent = place ? 'Änderungen speichern' : 'Ort speichern';
+  const lists = new Set(stops.map(s => s.list));
+  lists.delete(DEFAULT_LIST);
+  $('placeList').replaceChildren(...[DEFAULT_LIST, ...[...lists].sort((a, b) => a.localeCompare(b, 'de'))].map(v => new Option(v, v)));
+  $('placeName').value = place?.name || '';
+  $('placeCategory').value = place?.category || '';
+  $('placeList').value = place?.list || DEFAULT_LIST;
+  $('placeNote').value = place?.note || '';
+  $('placeCoords').textContent = 'Noch kein Standort ausgewählt.';
+  $('placeMessage').textContent = '';
+  picked = null;
+  $('placeDialog').showModal();
+  $('placeDialog').scrollTop = 0;
+  initPicker();
+  pickerMarker?.remove();
+  pickerMarker = null;
+  if (place) pick(place.lat, place.lng, true);
+  else if (current) pickerMap?.setView([current.lat, current.lng], 14);
 }
 
-function setPickerLocation(lat, lng, center) {
-  placeGPS = { lat, lng };
-  $('newPlaceCoords').textContent = 'Ausgewählter Standort: ' + coords(placeGPS, 6);
+function initPicker() {
+  if (!L) return;
+  if (pickerMap) { pickerMap.invalidateSize(); return; }
+  pickerMap = L.map('pickerMap').setView(GERMANY, 6);
+  L.tileLayer(TILES, TILE_OPTIONS).addTo(pickerMap);
+  pickerMap.on('click', e => { const p = e.latlng.wrap(); pick(p.lat, p.lng, false); });
+}
+
+function pick(lat, lng, center) {
+  picked = { lat, lng };
+  $('placeCoords').textContent = 'Ausgewählt: ' + coords(picked, 5);
   if (!pickerMap) return;
   if (pickerMarker) pickerMarker.setLatLng([lat, lng]);
   else {
-    pickerMarker = L.marker([lat, lng], { draggable: true }).addTo(pickerMap).bindPopup('Ausgewählter Standort');
-    pickerMarker.on('dragend', e => { const p = e.target.getLatLng().wrap(); setPickerLocation(p.lat, p.lng, false); });
+    pickerMarker = L.marker([lat, lng], { draggable: true, alt: 'Ausgewählter Standort' }).addTo(pickerMap);
+    pickerMarker.on('dragend', e => { const p = e.target.getLatLng().wrap(); pick(p.lat, p.lng, false); });
   }
   if (center) pickerMap.setView([lat, lng], Math.max(pickerMap.getZoom(), 14));
-  pickerMarker.openPopup();
 }
 
-function capturePlaceGPS() {
-  const out = $('newPlaceCoords');
-  if (!navigator.geolocation) { out.textContent = 'GPS wird von diesem Browser nicht unterstützt.'; return; }
-  out.textContent = 'GPS wird ermittelt …';
+function pickGPS() {
+  if (!navigator.geolocation) { $('placeCoords').textContent = 'GPS wird von diesem Browser nicht unterstützt.'; return; }
+  $('placeCoords').textContent = 'GPS wird ermittelt …';
+  const row = editingRow;
   navigator.geolocation.getCurrentPosition(p => {
-    current = { lat: p.coords.latitude, lng: p.coords.longitude };
-    updateUserMarker();
-    setPickerLocation(current.lat, current.lng, true);
-    out.textContent = 'Standort übernommen: ' + coords(current, 6) + ' · Genauigkeit ca. ' + Math.round(p.coords.accuracy || 0) + ' m';
-  }, e => { out.textContent = 'GPS-Fehler: ' + (e.code === 1 ? 'Standortfreigabe verweigert.' : e.message || 'Standort nicht verfügbar.'); },
+    onPosition(p);
+    if (row === editingRow && $('placeDialog').open) pick(p.coords.latitude, p.coords.longitude, true);
+  }, e => { $('placeCoords').textContent = e.code === 1 ? 'Standortfreigabe verweigert.' : 'Standort nicht verfügbar. Bitte auf der Karte auswählen.'; },
   { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
 
-function usePickerCenter() {
-  if (!pickerMap) { $('savePlaceStatus').textContent = 'Karte nicht geladen.'; return; }
-  const c = pickerMap.getCenter().wrap();
-  setPickerLocation(c.lat, c.lng, false);
-}
-
-function savePlace() {
-  const status = $('savePlaceStatus');
-  const payload = { name: $('newPlaceName').value.trim(), category: $('newPlaceCategory').value,
-    list: $('newPlaceList').value, note: $('newPlaceNote').value.trim(), ...placeGPS };
-  if (!payload.name) { status.textContent = 'Bitte zuerst einen Namen eingeben.'; return; }
-  if (!payload.category) { status.textContent = 'Bitte eine Kategorie auswählen.'; return; }
-  if (!placeGPS) { status.textContent = 'Bitte zuerst einen Standort auswählen.'; return; }
+async function savePlace(event) {
+  event.preventDefault();
+  const message = $('placeMessage');
+  const place = { name: $('placeName').value.trim(), category: $('placeCategory').value, list: $('placeList').value, note: $('placeNote').value.trim(), ...picked };
+  message.textContent = !place.name ? 'Bitte einen Namen eingeben.' : !place.category ? 'Bitte eine Kategorie auswählen.'
+    : !picked ? 'Bitte einen Standort auswählen.' : '';
+  if (message.textContent) return;
+  $('placeSave').disabled = true;
   try {
-    const saved = editingRow === null ? backend.addManualPlace(payload) : backend.updateManualPlace(editingRow, payload);
-    status.textContent = (saved.updated ? 'Änderungen gespeichert: ' : 'Gespeichert: ') + saved.name + ' · ' + coords(saved, 5);
-    resetForm(null);
-    refreshData();
+    const { stop } = await api({ action: 'save', row: editingRow, place });
+    $('placeDialog').close();
+    toast('Gespeichert: ' + stop.name);
+    map?.closePopup();
+    const known = stops.some(s => s.row === stop.row);
+    stops = known ? stops.map(s => (s.row === stop.row ? stop : s)) : [...stops, stop];
+    drawMarkers();
   } catch (e) {
-    status.textContent = 'Speichern fehlgeschlagen: ' + e.message;
+    message.textContent = e.message;
+    if (e.status === 401) { user = null; withLogin(() => {}); }
+  } finally {
+    $('placeSave').disabled = false;
   }
-}
-
-// ---------- Sichern / Einlesen ----------
-function exportFile() {
-  const a = element('a'), url = URL.createObjectURL(new Blob([backend.exportChanges()], { type: 'application/json' }));
-  a.href = url; a.download = 'haltefinder-' + new Date().toISOString().slice(0, 10) + '.json';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-async function importFile(input) {
-  const file = input.files[0];
-  if (!file) return;
-  try {
-    $('transferStatus').textContent = backend.importChanges(await file.text()) + ' Orte übernommen.';
-    refreshData();
-  } catch (e) {
-    $('transferStatus').textContent = 'Einlesen fehlgeschlagen: ' + e.message;
-  }
-  input.value = '';
-}
-
-function refreshData() {
-  fillSelect($('newPlaceList'), backend.getSavedLists());
-  drawMapMarkers();
 }
 
 // ---------- Start ----------
 async function start() {
-  fillSelect($('category'), CATEGORIES, new Option('Alle Kategorien', 'Alle'));
-  fillSelect($('newPlaceCategory'), CATEGORIES, new Option('Kategorie auswählen …', ''));
+  initSettings();
+  drawCategories();
+  $('placeCategory').replaceChildren(new Option('Kategorie auswählen …', ''), ...CATEGORIES.map(v => new Option(v, v)));
   initMap();
-  try {
-    const response = await fetch('data/stops.json');
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    backend = createBackend({ stops: await response.json(), storage: localStorage });
-    refreshData();
-  } catch (e) {
-    $('mapCount').textContent = 'Ladefehler';
-    setStatus('Kartenorte: ' + e.message);
-    return;
-  }
   $('gpsButton').addEventListener('click', startGPS);
-  $('nextStopsButton').addEventListener('click', searchStops);
-  $('category').addEventListener('change', () => { drawMapMarkers(); if (current) searchStops(); });
-  $('capturePlaceButton').addEventListener('click', capturePlaceGPS);
-  $('pickerCenterButton').addEventListener('click', usePickerCenter);
-  $('savePlaceButton').addEventListener('click', savePlace);
-  $('exportButton').addEventListener('click', exportFile);
-  $('importButton').addEventListener('click', () => $('importFile').click());
-  $('importFile').addEventListener('change', e => importFile(e.target));
-  const actions = { add: openAddPage, home: () => showPage(null), stops: () => { showPage('stopsPage'); if (current) searchStops(); } };
-  document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', () => actions[b.dataset.action]()));
+  $('searchButton').addEventListener('click', search);
+  $('addButton').addEventListener('click', () => withLogin(() => openPlace(null)));
+  $('pickerCenterButton').addEventListener('click', () => { const c = pickerMap?.getCenter().wrap(); if (c) pick(c.lat, c.lng, false); });
+  $('pickerGpsButton').addEventListener('click', pickGPS);
+  $('placeForm').addEventListener('submit', savePlace);
+  $('loginForm').addEventListener('submit', login);
+  document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+  // Änderungen anderer Geräte übernehmen, sobald die App wieder in den Vordergrund kommt.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStops().catch(() => {}); });
   startGPS();
+  try { await loadStops(); } catch (e) {
+    $('mapCount').textContent = 'Orte nicht geladen';
+    toast(e.message);
+  }
 }
 start();

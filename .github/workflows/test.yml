@@ -1,0 +1,27 @@
+name: Tests
+on:
+  push:
+    branches-ignore: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        php: ['7.4', '8.4'] # älteste und neueste unterstützte Fassung
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: PHP bereitstellen
+        run: |
+          docker pull -q php:${{ matrix.php }}-cli
+          printf '#!/bin/sh\nexec docker run --rm --init --network host -u "$(id -u):$(id -g)" -e PHP_CLI_SERVER_WORKERS -v /tmp:/tmp php:${{ matrix.php }}-cli php "$@"\n' > "$RUNNER_TEMP/php"
+          chmod +x "$RUNNER_TEMP/php"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: php -v
+      - run: npm test

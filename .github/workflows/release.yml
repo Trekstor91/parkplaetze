@@ -1,0 +1,59 @@
+name: Release
+# Jede Änderung auf main wird getestet, hochgeladen und als Release veröffentlicht.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Versionssprung
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+concurrency: # nie zwei Uploads gleichzeitig
+  group: release
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Paket bauen
+        env:
+          LEVEL: ${{ inputs.level || 'patch' }}
+        run: |
+          version=$(scripts/next-version.sh "$LEVEL")
+          scripts/build.sh "$version" "$RUNNER_TEMP/haltefinder"
+          (cd "$RUNNER_TEMP/haltefinder" && zip -qr "../haltefinder-$version.zip" .)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Per FTPS hochladen
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+          scripts/deploy.sh "$RUNNER_TEMP/haltefinder"
+      - name: Live-Seite prüfen
+        if: vars.APP_URL != ''
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          curl -fsSL --retry 3 --max-time 30 "${APP_URL%/}/index.html" | grep -qF "Version $VERSION<"
+          curl -fsSL --retry 3 --max-time 30 "${APP_URL%/}/api.php" | jq -e '.stops | length > 0'
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$VERSION" "$RUNNER_TEMP/haltefinder-$VERSION.zip" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
