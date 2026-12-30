@@ -147,7 +147,7 @@ async function search() {
 }
 
 function renderResults(result) {
-  const where = result.headingAvailable ? 'In Fahrtrichtung ' + compass(heading) : settings.ahead ? 'In alle Richtungen, weil die Fahrtrichtung noch nicht erkannt ist' : 'In alle Richtungen';
+  const where = result.headingAvailable ? 'In Fahrtrichtung ' + compass(heading) + (result.sideChecked ? '' : ', Fahrbahnseite nicht geprüft') : settings.ahead ? 'In alle Richtungen, weil die Fahrtrichtung noch nicht erkannt ist' : 'In alle Richtungen';
   setStatus(result.stops.length ? where + (category === 'Alle' ? '' : ', nur ' + category) + '.' : result.message);
   $('searchButton').textContent = 'Neu suchen';
   $('source').hidden = !result.stops.some(s => s.routeAvailable);
@@ -469,6 +469,7 @@ function openPlace(place) {
   $('placeCategory').value = place?.category || '';
   $('placeList').value = place?.list || DEFAULT_LIST;
   $('placeNote').value = place?.note || '';
+  $('placeOneSided').checked = Boolean(place?.oneSided);
   $('placeCoords').textContent = 'Noch kein Standort ausgewählt.';
   $('placeMessage').textContent = '';
   picked = null;
@@ -515,7 +516,7 @@ function pickGPS() {
 async function savePlace(event) {
   event.preventDefault();
   const message = $('placeMessage');
-  const place = { name: $('placeName').value.trim(), category: $('placeCategory').value, list: $('placeList').value, note: $('placeNote').value.trim(), ...picked };
+  const place = { name: $('placeName').value.trim(), category: $('placeCategory').value, list: $('placeList').value, note: $('placeNote').value.trim(), oneSided: $('placeOneSided').checked, ...picked };
   message.textContent = !place.name ? 'Bitte einen Namen eingeben.' : !place.category ? 'Bitte eine Kategorie auswählen.'
     : !picked ? 'Bitte einen Standort auswählen.' : '';
   if (message.textContent) return;

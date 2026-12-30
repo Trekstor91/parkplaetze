@@ -61,7 +61,8 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 
 1. Orte nach Kategorie filtern.
 2. Ist die Fahrtrichtung bekannt: nur Orte, deren Luftlinien-Richtung höchstens 75° davon abweicht.
-3. Für die 25 nächsten (Luftlinie) Fahrzeit und Strecke abrufen, die schnellsten anzeigen (3, 5 oder 10).
+   Rastplätze mit `oneSided` fallen weg, wenn der Hinweg über 400 m länger ist als der Weg von dort zurück auf der Gegenfahrbahn: Dann liegen sie auf der anderen Seite. Fällt der Routendienst aus, entfällt diese Prüfung.
+3. Für die 40 nächsten (Luftlinie) Fahrzeit und Strecke abrufen, die schnellsten anzeigen (3, 5 oder 10).
 4. Ohne Routendienst: Sortierung nach Luftlinie.
 
 ## Daten
@@ -74,9 +75,9 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 ### Standard-Orte ergänzen
 
 Neue Orte mit fortlaufender Nummer in `data/stops.json` eintragen. Damit vorhandene Installationen sie erhalten, `SCHEMA` in `api.php`
-erhöhen und in `upgrade()` einen Schritt mit der bisher höchsten Nummer ergänzen. Von Nutzern Geändertes bleibt erhalten.
+erhöhen und in `upgrade()` die bisher höchste Nummer ergänzen. Das Update übernimmt auch Korrekturen an vorhandenen Orten; von Nutzern Geändertes behält seinen Inhalt.
 
-Orte 261–272 (Gudensberg–Bremerhaven): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
+Orte 261–282 (Gudensberg–Bremerhaven und zurück), Fahrbahnseiten und Korrekturen am Bestand (12/2026): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Entwicklung
 

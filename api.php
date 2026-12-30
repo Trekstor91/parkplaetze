@@ -13,7 +13,7 @@ const CONFIG = __DIR__ . '/config.php';
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
-const SCHEMA = 2; // Stand der Datenbank, siehe upgrade()
+const SCHEMA = 3; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
@@ -83,10 +83,19 @@ function upgrade(PDO $db): void {
     if (!run($db, "SELECT GET_LOCK(CONCAT(DATABASE(), '.haltefinder'), 20)")->fetchColumn()) throw new ApiError('Die Datenbank wird gerade umgestellt. Bitte gleich erneut versuchen.', 503);
     try {
         upgradeTables($db);
-        if (!run($db, 'SELECT COUNT(*) FROM haltefinder_schema')->fetchColumn()) {
-            insertStops($db, 260); // ab Version 2 neue Vorschläge; Version 1 kannte die Nummern bis 260
+        // Erneut lesen: Vielleicht war eine andere Anfrage schneller.
+        $version = (int) (run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn() ?: 1);
+        if ($version < SCHEMA) {
+            $db->beginTransaction();
+            insertStops($db, [1 => 260, 2 => 272][$version]); // höchste Nummer, die die alte Version kannte
+            refreshStops($db);
+            $db->exec('DELETE FROM haltefinder_schema');
             $db->exec('INSERT INTO haltefinder_schema (version) VALUES (' . SCHEMA . ')');
+            $db->commit();
         }
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
     } finally {
         run($db, "SELECT RELEASE_LOCK(CONCAT(DATABASE(), '.haltefinder'))");
     }
@@ -98,15 +107,33 @@ function upgradeTables(PDO $db): void {
     if (!run($db, "SHOW COLUMNS FROM haltefinder_users LIKE 'session'")->fetch()) {
         $db->exec('ALTER TABLE haltefinder_users ADD COLUMN session INT NOT NULL DEFAULT 0');
     }
+    // one_sided: nur von einer Fahrbahnseite erreichbar
+    if (!run($db, "SHOW COLUMNS FROM haltefinder_places LIKE 'one_sided'")->fetch()) {
+        $db->exec('ALTER TABLE haltefinder_places ADD COLUMN one_sided TINYINT NOT NULL DEFAULT 0');
+    }
+}
+
+function seedStops(): array {
+    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
+    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
+    return $stops;
 }
 
 /** Übernimmt Orte mit einer Nummer über $after; vorhandene bleiben unverändert. */
 function insertStops(PDO $db, int $after): void {
-    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
-    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
-    $insert = $db->prepare('INSERT IGNORE INTO haltefinder_places (id, name, category, list, note, lat, lng) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    foreach ($stops as $s) {
-        if ($s['row'] > $after) $insert->execute([(string) $s['row'], $s['name'], $s['category'], $s['list'], $s['note'], $s['lat'], $s['lng']]);
+    $insert = $db->prepare('INSERT IGNORE INTO haltefinder_places (id, name, category, list, note, lat, lng, one_sided) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    foreach (seedStops() as $s) {
+        if ($s['row'] > $after) $insert->execute([(string) $s['row'], $s['name'], $s['category'], $s['list'], $s['note'], $s['lat'], $s['lng'], (int) $s['oneSided']]);
+    }
+}
+
+/** Bringt vorhandene Standard-Orte auf den Stand der Datei. Von Personen Geändertes bekommt nur die neue Fahrbahnseite. */
+function refreshStops(PDO $db): void {
+    $side = $db->prepare('UPDATE haltefinder_places SET one_sided = ? WHERE id = ?');
+    $all = $db->prepare('UPDATE haltefinder_places SET name = ?, category = ?, note = ?, lat = ?, lng = ? WHERE id = ? AND changed_by IS NULL');
+    foreach (seedStops() as $s) {
+        $side->execute([(int) $s['oneSided'], (string) $s['row']]);
+        $all->execute([$s['name'], $s['category'], $s['note'], $s['lat'], $s['lng'], (string) $s['row']]);
     }
 }
 
@@ -276,8 +303,8 @@ function saveSettings(PDO $db, array $user, $in): array {
 
 // ---------- Orte ----------
 function allStops(PDO $db): array {
-    return array_map(fn($p) => ['lat' => (float) $p['lat'], 'lng' => (float) $p['lng']] + $p,
-        run($db, 'SELECT id AS `row`, name, category, list, note, lat, lng FROM haltefinder_places ORDER BY position')->fetchAll());
+    return array_map(fn($p) => ['lat' => (float) $p['lat'], 'lng' => (float) $p['lng'], 'oneSided' => (bool) $p['oneSided']] + $p,
+        run($db, 'SELECT id AS `row`, name, category, list, note, lat, lng, one_sided AS oneSided FROM haltefinder_places ORDER BY position')->fetchAll());
 }
 
 function cleanPlace(array $in): array {
@@ -292,7 +319,8 @@ function cleanPlace(array $in): array {
     }
     $list = text($in['list'] ?? null, 200);
     return ['name' => $name, 'category' => $category, 'list' => $list === '' ? DEFAULT_LIST : $list,
-        'note' => text($in['note'] ?? null, 1000), 'lat' => $lat, 'lng' => $lng];
+        'note' => text($in['note'] ?? null, 1000), 'lat' => $lat, 'lng' => $lng,
+        'oneSided' => ($in['oneSided'] ?? false) === true];
 }
 
 /** Neue Orte bringen ihre Kennung mit: Ein wiederholter Versuch im Funkloch erzeugt keine Dublette. */
@@ -302,10 +330,10 @@ function savePlace(PDO $db, array $user, $id, $place): array {
         throw new ApiError('Dieser Ort wurde nicht gefunden.', 404);
     }
     $p = cleanPlace(is_array($place) ? $place : []);
-    run($db, 'INSERT INTO haltefinder_places (id, name, category, list, note, lat, lng, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+    run($db, 'INSERT INTO haltefinder_places (id, name, category, list, note, lat, lng, one_sided, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
         ON DUPLICATE KEY UPDATE name = VALUES(name), category = VALUES(category), list = VALUES(list), note = VALUES(note),
-        lat = VALUES(lat), lng = VALUES(lng), changed_by = VALUES(changed_by), changed_at = VALUES(changed_at)',
-        [$id, $p['name'], $p['category'], $p['list'], $p['note'], $p['lat'], $p['lng'], $user['name']]);
+        lat = VALUES(lat), lng = VALUES(lng), one_sided = VALUES(one_sided), changed_by = VALUES(changed_by), changed_at = VALUES(changed_at)',
+        [$id, $p['name'], $p['category'], $p['list'], $p['note'], $p['lat'], $p['lng'], (int) $p['oneSided'], $user['name']]);
     return ['row' => $id] + $p;
 }
 

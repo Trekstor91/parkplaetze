@@ -5,7 +5,8 @@ export const CATEGORIES = ['Tank&Rast', 'Raststätte mit WC', 'Parkplatz mit WC'
 
 const ROUTER = 'https://routing.openstreetmap.de/routed-car/table/v1/driving/';
 const CORRIDOR_DEGREES = 75; // am Original gemessen
-const ROUTE_CANDIDATES = 25; // so viele nächste Orte (Luftlinie) bekommen eine echte Fahrzeit
+const WRONG_SIDE_METERS = 400; // gemessen auf A49/A7/A27: richtige Seite höchstens 100 m Unterschied
+const ROUTE_CANDIDATES = 40; // so viele nächste Orte (Luftlinie) bekommen eine echte Fahrzeit
 
 export function distanceKm(a, b, c, d) {
   const R = 6371, r = Math.PI / 180, dl = (c - a) * r, dn = (d - b) * r;
@@ -33,14 +34,36 @@ export const NAVIGATION = {
   waze: { name: 'Waze', url: p => 'https://waze.com/ul?ll=' + p + '&navigate=yes' },
 };
 
-/** Fahrzeiten und Strecken vom Startpunkt zu allen Zielen; wirft bei Ausfall. */
-export async function fetchRoutes(lat, lng, places, fetchFn = fetch) {
-  const points = [[lng, lat], ...places.map(p => [p.lng, p.lat])].map(c => c.map(v => v.toFixed(5)).join(',')).join(';');
-  const response = await fetchFn(ROUTER + points + '?sources=0&annotations=duration,distance', { signal: AbortSignal.timeout(10000) });
+async function table(coordinates, query, fetchFn) {
+  const points = coordinates.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
+  const response = await fetchFn(ROUTER + points + '?annotations=duration,distance' + query, { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('Routendienst: HTTP ' + response.status);
   const data = await response.json();
   if (data.code !== 'Ok') throw new Error('Routendienst: ' + data.code);
-  return places.map((_, i) => ({ seconds: data.durations[0][i + 1], meters: data.distances[0][i + 1] }));
+  return data;
+}
+
+/**
+ * Fahrzeiten und Strecken vom Standort zu allen Orten; wirft bei Ausfall.
+ * Mit Fahrtrichtung kommt wrongSide dazu: Der Standort geht doppelt ein, auf der eigenen und auf der Gegenfahrbahn.
+ * Liegt ein Rastplatz drüben, ist der Hinweg (Wenden an der nächsten Ausfahrt) länger als der Weg von dort zurück.
+ */
+export async function fetchRoutes(lat, lng, places, heading, fetchFn = fetch) {
+  const here = { lat, lng };
+  if (Number.isFinite(heading)) {
+    const h = Math.round(heading) % 360, none = ';'.repeat(places.length);
+    const query = '&bearings=' + h + ',50;' + (h + 180) % 360 + ',50' + none + '&radiuses=100;100' + ';unlimited'.repeat(places.length);
+    try {
+      const { durations, distances } = await table([here, here, ...places], query, fetchFn);
+      return places.map((p, i) => {
+        const to = distances[0][i + 2], back = distances[i + 2][1];
+        return { seconds: durations[0][i + 2], meters: to,
+          wrongSide: Boolean(p.oneSided) && Number.isFinite(to) && Number.isFinite(back) && to - back > WRONG_SIDE_METERS };
+      });
+    } catch (e) { console.warn(e); } // z. B. keine Straße in dieser Richtung: ohne Seitenprüfung weiter
+  }
+  const { durations, distances } = await table([here, ...places], '&sources=0', fetchFn);
+  return places.map((_, i) => ({ seconds: durations[0][i + 1], meters: distances[0][i + 1] }));
 }
 
 export async function findNextStops(all, { lat, lng, heading, category, count = 5 }, routes = fetchRoutes) {
@@ -58,15 +81,17 @@ export async function findNextStops(all, { lat, lng, heading, category, count = 
       : 'Keine passenden Stopps gefunden.' };
   }
   let found = [];
-  try { found = await routes(lat, lng, candidates); } catch (e) { console.warn(e); }
+  try { found = await routes(lat, lng, candidates, heading); } catch (e) { console.warn(e); }
   const result = candidates.map((s, i) => {
     const route = found[i], ok = Number.isFinite(route?.seconds) && Number.isFinite(route?.meters);
-    return { ...s, routeAvailable: ok, durationSeconds: ok ? route.seconds : Infinity,
+    return { ...s, wrongSide: Boolean(route?.wrongSide), routeAvailable: ok, durationSeconds: ok ? route.seconds : Infinity,
       distanceText: ok ? number(route.meters / 1000, 1) + ' km' : 'Luftlinie ' + number(s.straightKm, 1) + ' km',
       durationText: ok ? durationText(route.seconds) : 'Fahrzeit über Route nicht verfügbar' };
   });
   // Orte ohne Route stehen hinten, untereinander nach Luftlinie.
   result.sort((a, b) => (a.routeAvailable && b.routeAvailable ? a.durationSeconds - b.durationSeconds
     : b.routeAvailable - a.routeAvailable || a.straightKm - b.straightKm));
-  return { ...base, stops: result.slice(0, count) };
+  const reachable = result.filter(s => !s.wrongSide);
+  if (!reachable.length) return { ...base, stops: [], message: 'Voraus liegen nur Rastplätze auf der Gegenfahrbahn.' };
+  return { ...base, sideChecked: found.some(r => r.wrongSide !== undefined), stops: reachable.slice(0, count) };
 }

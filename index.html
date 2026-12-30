@@ -58,6 +58,7 @@
     <label>Kategorie <select id="placeCategory"></select></label>
     <label>Gespeicherte Liste <select id="placeList"></select></label>
     <label>Notiz (optional) <textarea id="placeNote" rows="2" maxlength="1000" placeholder="z. B. Spielplatz, Einfahrt …"></textarea></label>
+    <label class="check"><input type="checkbox" id="placeOneSided"> Liegt direkt an der Autobahn und ist nur von einer Fahrbahnseite erreichbar</label>
     <h3>Standort</h3>
     <p class="hint">Tippe auf die genaue Stelle oder schiebe sie unter das Kreuz.</p>
     <div class="picker"><div id="pickerMap"></div></div>
@@ -92,7 +93,7 @@
     <label>Navigieren mit <select id="settingNavigation"></select></label>
     <label>Anzahl der Stopps <select id="settingCount"><option>3</option><option>5</option><option>10</option></select></label>
     <label>Darstellung <select id="settingTheme"><option value="auto">Wie das Handy</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></label>
-    <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung</label>
+    <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung, ohne Rastplätze auf der Gegenfahrbahn</label>
     <p class="message" id="settingsMessage" role="alert"></p>
   </form>
   <form id="pinForm" class="member" hidden>

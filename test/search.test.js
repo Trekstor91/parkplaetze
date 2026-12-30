@@ -45,7 +45,30 @@ test('sortiert nach Fahrzeit, Orte ohne Route zuletzt', async () => {
 
 test('Routenanfrage: Reihenfolge lng,lat und Zuordnung', async () => {
   let url;
-  const r = await fetchRoutes(1, 2, [{ lat: 3, lng: 4 }], async u => { url = u; return { ok: true, json: async () => ({ code: 'Ok', durations: [[0, 60]], distances: [[0, 900]] }) }; });
-  assert.match(url, /\/2\.00000,1\.00000;4\.00000,3\.00000\?sources=0/);
+  const r = await fetchRoutes(1, 2, [{ lat: 3, lng: 4 }], null, async u => { url = u; return { ok: true, json: async () => ({ code: 'Ok', durations: [[0, 60]], distances: [[0, 900]] }) }; });
+  assert.match(url, /\/2\.00000,1\.00000;4\.00000,3\.00000\?annotations=duration,distance&sources=0$/);
   assert.deepEqual(r, [{ seconds: 60, meters: 900 }]);
+});
+
+test('Rastplätze auf der Gegenfahrbahn fallen weg, andere Orte nicht', async () => {
+  const here = { lat: 52, lng: 10 };
+  const places = ['richtig', 'drüben', 'Autohof'].map((name, i) => ({ row: i, name, category: 'Parkplatz mit WC', lat: 52.1 + i / 100, lng: 10, oneSided: i < 2 }));
+  const hin = [5000, 14000, 14000], back = [14000, 5000, 5000];
+  const fetchFn = async url => {
+    assert.match(url, /driving\/10\.00000,52\.00000;10\.00000,52\.00000;/);
+    assert.match(url, /&bearings=0,50;180,50;;;&radiuses=100;100;unlimited;unlimited;unlimited$/);
+    const n = [0, 0, 0, 0, 0];
+    return { ok: true, json: async () => ({ code: 'Ok', durations: [[0, 0, 60, 90, 95], n, n, n, n], distances: [[0, 0, ...hin], n, ...back.map(b => [0, b, 0, 0, 0])] }) };
+  };
+  const search = (list, fn) => findNextStops(list, { ...here, heading: 0, category: '', count: 5 }, (a, b, c, h) => fetchRoutes(a, b, c, h, fn));
+  const result = await search(places, fetchFn);
+  assert.equal(result.sideChecked, true);
+  assert.deepEqual(result.stops.map(s => s.name), ['richtig', 'Autohof']);
+
+  // Kein Weg in dieser Richtung: ohne Seitenprüfung weitersuchen und es kenntlich machen
+  const noSegment = async url => url.includes('bearings') ? { ok: false, status: 400 }
+    : { ok: true, json: async () => ({ code: 'Ok', durations: [[0, 60, 90, 95]], distances: [[0, ...hin]] }) };
+  const plain = await search(places, noSegment);
+  assert.equal(plain.sideChecked, false);
+  assert.equal(plain.stops.length, 3);
 });

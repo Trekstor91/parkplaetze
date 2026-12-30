@@ -99,12 +99,12 @@ test('Einstellungen gehören zur Person', async () => {
 
 test('hinzufügen, wiederholen, ändern', async () => {
   assert.equal((await post({ action: 'save', row: id(1), place })).status, 200);
-  await post({ action: 'save', row: id(1), place });
+  await post({ action: 'save', row: id(1), place: { ...place, oneSided: true } });
   await post({ action: 'save', row: '2', place: { ...place, name: 'Geändert' } });
   const { stops } = await get();
   assert.equal(stops.length, seed.length + 1);
   assert.deepEqual(stops.find(s => s.row === '2').name, 'Geändert');
-  assert.deepEqual(stops.at(-1), { row: id(1), ...place, list: 'Eigene Ergänzungen' });
+  assert.deepEqual(stops.at(-1), { row: id(1), ...place, oneSided: true, list: 'Eigene Ergänzungen' });
   assert.equal(stops[0].row, '2');
 });
 
@@ -125,16 +125,31 @@ test('alle Kategorien der Oberfläche gelten, ungültige Eingaben nicht', async 
 
 test('Update von Version 1: neue Orte kommen einmal dazu, Geändertes und Anmeldung bleiben', async () => {
   const before = (await get()).stops;
-  sql(`$db->exec('DROP TABLE haltefinder_schema'); $db->exec('ALTER TABLE haltefinder_users DROP COLUMN session');
+  sql(`$db->exec('DROP TABLE haltefinder_schema'); $db->exec('ALTER TABLE haltefinder_users DROP COLUMN session'); $db->exec('ALTER TABLE haltefinder_places DROP COLUMN one_sided');
+    $db->exec("UPDATE haltefinder_places SET name = 'Eni Tankstelle' WHERE id = '158'");
     $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN 261 AND 9999 AND id NOT LIKE "neu%"');`);
   const loads = await Promise.all([1, 2, 3, 4].map(get));
   for (const d of loads) {
     assert.equal(d.user, 'Änna');
     assert.equal(d.stops.length, before.length);
     assert.equal(d.stops.find(s => s.row === '2').name, 'Geändert');
+    for (const s of seed.filter(s => s.row !== 2)) {
+      const { name, category, oneSided } = d.stops.find(x => x.row === String(s.row));
+      assert.deepEqual({ name, category, oneSided }, { name: s.name, category: s.category, oneSided: s.oneSided });
+    }
   }
   sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '261'");`);
   assert.equal((await get()).stops.length, before.length - 1); // Gelöschtes kommt nicht zurück
+});
+
+test('Update von Version 2: Rückfahrt kommt dazu, Gelöschtes bleibt gelöscht', async () => {
+  const before = (await get()).stops.length;
+  sql(`$db->exec('UPDATE haltefinder_schema SET version = 2'); $db->exec('ALTER TABLE haltefinder_places DROP COLUMN one_sided');
+    $db->exec("DELETE FROM haltefinder_places WHERE id IN ('273', '282')");`);
+  const { stops } = await get();
+  assert.equal(stops.length, before);
+  assert.equal(stops.find(s => s.row === '273').oneSided, true);
+  assert.equal(stops.find(s => s.row === '261'), undefined);
 });
 
 test('Anmeldung verlängert sich; überall abmelden trifft nur die eigene Person', async () => {
