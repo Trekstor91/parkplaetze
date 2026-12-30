@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Mein Haltefinder</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🅿️</text></svg>">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+<script src="vendor/leaflet/leaflet.js"></script>
+</head><body><div class="wrap">
+<h1>Mein Haltefinder</h1><div class="subtitle">Rastplätze und Stopps unterwegs finden</div>
+<section class="card">
+<div class="row"><h2 style="margin:0">Übersichtskarte</h2><span class="count" id="mapCount">Lade Orte …</span></div>
+<div id="haltefinderMap" style="margin-top:14px"></div>
+<div class="map-legend"><span>🔵 Dein Standort</span><span>⛽ Tank&amp;Rast</span><span>🚻 Parkplatz/WC</span><span>☕ Raststätte</span><span>🍔 Schnellrestaurant</span><span>ℹ️ Sonstige</span></div>
+<div class="small" style="margin-top:9px">Tippe ein Symbol an, um Details und Navigation zu öffnen.</div></section>
+<section class="card"><h2>Dein Standort</h2><div class="location" id="position">Noch nicht ermittelt</div>
+<div class="muted" id="gpsmeta">Standortfreigabe erforderlich</div><div style="height:16px"></div>
+<button id="gpsButton">📍 Standort ermitteln / aktualisieren</button>
+<button class="secondary" id="nextStopsButton">Nächste Rastplätze anzeigen</button></section>
+<section class="card" id="homeResultsCard"><div class="row"><h2 style="margin:0">Die nächsten 5 Stopps</h2><span class="count" id="count">Noch keine Suche</span></div><div id="results" class="muted" style="margin-top:16px">Tippe auf „Nächste Rastplätze anzeigen“, um die fünf nächsten Treffer zu sehen.</div></section>
+<nav class="page-links"><button class="page-link" type="button" data-action="add">＋ Standort hinzufügen / ändern<span>Orte neu eintragen oder vorhandene Standorte bearbeiten</span></button><button class="page-link" type="button" data-action="stops">☷ Stopps anzeigen<span>Alle Stopps durchsuchen und nach Kategorie filtern</span></button></nav>
+<div class="top-actions"><button type="button" class="secondary" data-action="add">＋ Neuen Ort hinzufügen</button></div>
+<div id="addPage" class="page-hidden"><section class="card" id="quickAddForm">
+<div class="row"><h2>Neuen Ort hinzufügen</h2><button type="button" class="secondary" style="width:auto;min-height:42px;margin:0;padding:8px 14px" data-action="home">Zurück</button></div>
+<div class="small" style="margin:-5px 0 14px">Wähle den Standort per Karte aus – auch nachträglich von unterwegs oder zu Hause.</div>
+<label for="newPlaceName">Name des Platzes</label>
+<input id="newPlaceName" type="text" placeholder="z. B. Parkplatz an der A7" autocomplete="off">
+<label for="newPlaceCategory">Kategorie</label>
+<select id="newPlaceCategory"><option value="">Kategorie auswählen …</option></select>
+<label for="newPlaceList">Gespeicherte Liste</label>
+<select id="newPlaceList"></select>
+<label for="newPlaceNote">Notiz (optional)</label>
+<textarea id="newPlaceNote" rows="2" placeholder="z. B. WC, Spielplatz, Einfahrt …"></textarea>
+<div class="status" id="newPlaceCoords">Noch kein Standort ausgewählt. Du kannst GPS übernehmen oder direkt auf der Karte tippen.</div>
+<button type="button" class="secondary" id="capturePlaceButton">📍 Meinen aktuellen GPS-Standort übernehmen</button>
+<div class="small" style="margin:10px 0 6px">Oder verschiebe die Karte zum gewünschten Ort und tippe genau auf die Stelle:</div>
+<div id="placePickerMap" style="height:300px;width:100%;border-radius:14px;overflow:hidden;border:1px solid var(--line)"></div>
+<button type="button" class="secondary" id="pickerCenterButton">📌 Kartenmitte als Standort übernehmen</button>
+<button type="button" id="savePlaceButton">＋ Platz speichern</button>
+<div class="small" id="savePlaceStatus" style="margin-top:10px">Der Platz wird auf diesem Gerät gespeichert und auf der Karte angezeigt.</div>
+</section></div>
+<div id="stopsPage" class="page-hidden"><section class="card"><div class="page-title"><h2>Stopps anzeigen</h2><button class="secondary" type="button" data-action="home">Zur Startseite</button></div><select id="category"><option value="Alle">Alle Kategorien</option></select>
+<div class="small" style="margin-top:10px">Die Fahrtrichtung wird aus der GPS-Bewegung erkannt. Im Stillstand ist sie möglicherweise noch nicht verfügbar.</div></section>
+</div>
+<section class="card"><h2>Eigene Änderungen sichern</h2>
+<div class="small">Neue und geänderte Orte liegen nur in diesem Browser. Sichere sie als Datei oder übertrage sie so auf ein anderes Gerät.</div>
+<div class="quiet-row"><button type="button" class="secondary" id="exportButton">Datei sichern</button><button type="button" class="secondary" id="importButton">Datei einlesen</button></div>
+<input type="file" id="importFile" accept="application/json,.json" hidden>
+<div class="small" id="transferStatus" role="status" style="margin-top:10px"></div></section>
+<div class="status" id="status" role="status">Bitte Standortfreigabe erteilen.</div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body></html>
