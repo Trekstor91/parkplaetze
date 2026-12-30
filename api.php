@@ -12,7 +12,8 @@ const CONFIG = __DIR__ . '/config.php';
 // Liegt die Datenbank woanders, nach der Einrichtung „host“ in config.php ändern.
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
-const COOKIE_SECONDS = 31536000; // ein Jahr angemeldet bleiben
+const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
+const SCHEMA = 2; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
@@ -69,6 +70,46 @@ function run(PDO $db, string $sql, array $values = []): PDOStatement {
     return $statement;
 }
 
+/** Bringt Tabellen und Grundbestand einer älteren Version auf den aktuellen Stand. */
+function upgrade(PDO $db): void {
+    try {
+        $version = (int) run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn();
+    } catch (PDOException $e) {
+        if ($e->getCode() !== '42S02') throw $e; // Tabelle fehlt: Version 1
+        $version = 1;
+    }
+    if ($version >= SCHEMA) return;
+    // Nur eine Anfrage stellt um, die anderen warten.
+    if (!run($db, "SELECT GET_LOCK(CONCAT(DATABASE(), '.haltefinder'), 20)")->fetchColumn()) throw new ApiError('Die Datenbank wird gerade umgestellt. Bitte gleich erneut versuchen.', 503);
+    try {
+        upgradeTables($db);
+        if (!run($db, 'SELECT COUNT(*) FROM haltefinder_schema')->fetchColumn()) {
+            insertStops($db, 260); // ab Version 2 neue Vorschläge; Version 1 kannte die Nummern bis 260
+            $db->exec('INSERT INTO haltefinder_schema (version) VALUES (' . SCHEMA . ')');
+        }
+    } finally {
+        run($db, "SELECT RELEASE_LOCK(CONCAT(DATABASE(), '.haltefinder'))");
+    }
+}
+
+function upgradeTables(PDO $db): void {
+    $db->exec('CREATE TABLE IF NOT EXISTS haltefinder_schema (version INT PRIMARY KEY) ENGINE=InnoDB');
+    // session steigt mit „Auf allen Handys abmelden“ und macht alte Cookies ungültig
+    if (!run($db, "SHOW COLUMNS FROM haltefinder_users LIKE 'session'")->fetch()) {
+        $db->exec('ALTER TABLE haltefinder_users ADD COLUMN session INT NOT NULL DEFAULT 0');
+    }
+}
+
+/** Übernimmt Orte mit einer Nummer über $after; vorhandene bleiben unverändert. */
+function insertStops(PDO $db, int $after): void {
+    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
+    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
+    $insert = $db->prepare('INSERT IGNORE INTO haltefinder_places (id, name, category, list, note, lat, lng) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    foreach ($stops as $s) {
+        if ($s['row'] > $after) $insert->execute([(string) $s['row'], $s['name'], $s['category'], $s['list'], $s['note'], $s['lat'], $s['lng']]);
+    }
+}
+
 function setup(array $in): array {
     $c = ['host' => SETUP_HOST];
     foreach (['database', 'user', 'password'] as $key) $c[$key] = is_string($in[$key] ?? null) ? $in[$key] : '';
@@ -80,8 +121,7 @@ function setup(array $in): array {
 
     $db = connect($c);
     foreach (TABLES as $sql) $db->exec("$sql ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
-    $stops = json_decode((string) @file_get_contents(__DIR__ . '/data/stops.json'), true);
-    if (!is_array($stops)) throw new ApiError('Die Datei data/stops.json fehlt oder ist beschädigt.', 500);
+    upgradeTables($db);
 
     // Exklusiv anlegen: Von zwei gleichzeitigen Einrichtungen gewinnt genau eine.
     $c['secret'] = bin2hex(random_bytes(32));
@@ -90,8 +130,8 @@ function setup(array $in): array {
     try {
         @chmod(CONFIG, 0600);
         $db->beginTransaction();
-        $insert = $db->prepare('INSERT IGNORE INTO haltefinder_places (id, name, category, list, note, lat, lng) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        foreach ($stops as $s) $insert->execute([(string) $s['row'], $s['name'], $s['category'], $s['list'], $s['note'], $s['lat'], $s['lng']]);
+        insertStops($db, 0);
+        $db->exec('INSERT IGNORE INTO haltefinder_schema (version) VALUES (' . SCHEMA . ')');
         run($db, 'REPLACE INTO haltefinder_users (id, name, pin_hash) VALUES (?, ?, ?)', [userKey($name), $name, password_hash($pin, PASSWORD_DEFAULT)]);
         $content = "<?php\n// Bei der Einrichtung angelegt. Nicht weitergeben.\nreturn " . var_export($c, true) . ";\n";
         if (fwrite($file, $content) !== strlen($content) || !fflush($file)) throw new ApiError('config.php kann nicht geschrieben werden.', 500);
@@ -123,7 +163,8 @@ function findUser(PDO $db, string $id): ?array {
 
 // Der PIN-Hash steckt in der Signatur: Eine neue PIN meldet die Person überall ab.
 function signature(array $user, int $expires, string $secret): string {
-    return hash_hmac('sha256', "{$user['id']}|{$user['pin_hash']}|$expires", $secret);
+    $session = $user['session'] ? "|{$user['session']}" : ''; // 0 weglassen: Cookies aus Version 1 bleiben gültig
+    return hash_hmac('sha256', "{$user['id']}|{$user['pin_hash']}|$expires$session", $secret);
 }
 
 function currentUser(PDO $db, string $secret): ?array {
@@ -132,7 +173,10 @@ function currentUser(PDO $db, string $secret): ?array {
     $id = hex2bin($m[1]);
     if ((int) $m[2] <= time() || !preg_match('//u', $id)) return null;
     $user = findUser($db, $id);
-    return $user && hash_equals(signature($user, (int) $m[2], $secret), $m[3]) ? $user : null;
+    if (!$user || !hash_equals(signature($user, (int) $m[2], $secret), $m[3])) return null;
+    // Höchstens einmal täglich verlängern: So bleibt angemeldet, wer die App nutzt.
+    if ((int) $m[2] < time() + COOKIE_SECONDS - 86400) startSession($user, $secret);
+    return $user;
 }
 
 function setLoginCookie(string $value, int $expires): void {
@@ -290,6 +334,7 @@ function handle(): array {
     $config = require CONFIG;
     if (!is_array($config) || strlen($config['secret'] ?? '') < 32) throw new ApiError('config.php ist beschädigt.', 500);
     $db = connect($config);
+    upgrade($db);
     if ($action === 'login' || $action === 'join') {
         $user = $action === 'join' ? joinByInvite($db, $input)
             : login($db, text($input['user'] ?? null, 100), text($input['pin'] ?? null, 12));
@@ -306,6 +351,11 @@ function handle(): array {
     if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
     if ($action === 'settings') return ['settings' => saveSettings($db, $user, $input['settings'] ?? null)];
     if ($action === 'invite') return ['token' => invite($db, $user)];
+    if ($action === 'logout-all') {
+        run($db, 'UPDATE haltefinder_users SET session = session + 1 WHERE id = ?', [$user['id']]);
+        setLoginCookie('', 1);
+        return account(null);
+    }
     if ($action === 'pin') {
         $user = changePin($db, $user, $input['pin'] ?? null);
         startSession($user, $config['secret']); // dieses Handy bleibt angemeldet, alle anderen nicht

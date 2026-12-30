@@ -26,10 +26,11 @@ Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet
 Ohne `FTP_TLS` gehen FTP-Passwort und Dateien unverschlüsselt durchs Internet. Deshalb ein eigenes FTP-Konto nur für diesen Ordner verwenden.
 
 **Erster Aufruf:** Nach dem ersten Upload die Seite über https:// öffnen. Die App fragt nach Datenbank, erstem Benutzernamen und PIN,
-legt die Tabellen an, übernimmt die 254 Orte und schreibt `config.php`. Danach ist die Einrichtung gesperrt.
+legt die Tabellen an, übernimmt die Standard-Orte und schreibt `config.php`. Danach ist die Einrichtung gesperrt.
 
 **Weitere Personen:** Jeder Angemeldete kann unter „Einstellungen“ → „Person einladen“ einen Link teilen (7 Tage gültig, für eine Person).
-Eine Admin-Rolle gibt es nicht. Jedes Handy bleibt ein Jahr angemeldet.
+Eine Admin-Rolle gibt es nicht. Jedes Handy bleibt angemeldet, solange die App mindestens alle 400 Tage geöffnet wird.
+Unter „Einstellungen“ kann sich jeder auf allen eigenen Handys abmelden.
 
 Benötigt PHP 7.4 oder neuer mit `pdo_mysql` und MySQL/MariaDB. Liegt die Datenbank nicht auf demselben Server, nach der Einrichtung `host` in `config.php` ändern.
 
@@ -52,7 +53,7 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 | `index.html`, `css/style.css`, `icon.svg` | Oberfläche |
 | `js/app.js`, `js/search.js` | Bedienung, GPS und Karten; Suche |
 | `api.php` | Einrichtung, Anmeldung, Einladungen, Orte |
-| `data/stops.json` | Grundbestand für die Einrichtung, 254 Orte, Export aus dem Original vom 30.12.2026 |
+| `data/stops.json` | Standard-Orte: Nummern bis 260 aus dem Original (30.12.2026), ab 261 ergänzt |
 | `vendor/` | Leaflet 1.9.4, Schrift Overpass (OFL) |
 | `scripts/`, `.github/workflows/` | Bauen, Hochladen, Tests und Release |
 
@@ -69,6 +70,13 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 - Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
 - Bei jeder Suche geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
+
+### Standard-Orte ergänzen
+
+Neue Orte mit fortlaufender Nummer in `data/stops.json` eintragen. Damit vorhandene Installationen sie erhalten, `SCHEMA` in `api.php`
+erhöhen und in `upgrade()` einen Schritt mit der bisher höchsten Nummer ergänzen. Von Nutzern Geändertes bleibt erhalten.
+
+Orte 261–272 (Gudensberg–Bremerhaven): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Entwicklung
 

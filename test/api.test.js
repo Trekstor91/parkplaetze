@@ -13,6 +13,7 @@ const place = { name: 'Test', category: 'Tank&Rast', list: '', note: 'ä "x" <b>
 // Braucht eine Testdatenbank auf 127.0.0.1, siehe README. Ihre haltefinder_-Tabellen werden gelöscht!
 const db = { database: process.env.TEST_DB || 'haltefinder_test', user: process.env.TEST_DB_USER || 'test', password: process.env.TEST_DB_PASSWORD || 'test' };
 const first = { name: 'Änna', pin: '0123' };
+const seed = JSON.parse(readFileSync(join(root, 'data/stops.json')));
 let dir, server, cookie = '';
 
 async function post(body, headers = {}) {
@@ -22,14 +23,15 @@ async function post(body, headers = {}) {
 const get = async () => (await fetch(url, { headers: { Cookie: cookie } })).json();
 const login = (user, pin) => post({ action: 'login', user, pin });
 
+const sql = code => execFileSync('php', ['-r', `$db = new PDO('mysql:host=127.0.0.1;dbname=${db.database}', '${db.user}', '${db.password}', [PDO::ATTR_ERRMODE => 2]); ${code}`]).toString();
+
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'haltefinder-'));
   cpSync(join(root, 'data'), join(dir, 'data'), { recursive: true });
   const php = readFileSync(join(root, 'api.php'), 'utf8'), host = "const SETUP_HOST = 'localhost';";
   assert.ok(php.includes(host));
   writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';"));
-  execFileSync('php', ['-r', `$db = new PDO('mysql:host=127.0.0.1;dbname=${db.database}', '${db.user}', '${db.password}', [PDO::ATTR_ERRMODE => 2]);
-    foreach (['users', 'places', 'logins', 'invites'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`]);
+  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
   server = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', dir], { stdio: 'ignore', env: { ...process.env, PHP_CLI_SERVER_WORKERS: '4' }, detached: true });
   for (let i = 0; i < 50; i++) { try { await fetch(url); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('PHP-Server startet nicht');
@@ -58,7 +60,6 @@ test('von gleichzeitigen Einrichtungen gewinnt eine; danach ist sie gesperrt', a
 });
 
 test('Grundbestand liegt unverändert in der Datenbank', async () => {
-  const seed = JSON.parse(readFileSync(join(root, 'data/stops.json')));
   const { stops, user } = await get();
   assert.equal(user, 'Änna');
   assert.deepEqual(stops, seed.map(({ url: _, row, ...s }) => ({ ...s, row: String(row) })));
@@ -101,7 +102,7 @@ test('hinzufügen, wiederholen, ändern', async () => {
   await post({ action: 'save', row: id(1), place });
   await post({ action: 'save', row: '2', place: { ...place, name: 'Geändert' } });
   const { stops } = await get();
-  assert.equal(stops.length, 255);
+  assert.equal(stops.length, seed.length + 1);
   assert.deepEqual(stops.find(s => s.row === '2').name, 'Geändert');
   assert.deepEqual(stops.at(-1), { row: id(1), ...place, list: 'Eigene Ergänzungen' });
   assert.equal(stops[0].row, '2');
@@ -110,7 +111,7 @@ test('hinzufügen, wiederholen, ändern', async () => {
 test('gleichzeitiges Speichern verliert nichts', async () => {
   const results = await Promise.all(Array.from({ length: 30 }, (_, i) => post({ action: 'save', row: id(100 + i), place })));
   assert.ok(results.every(r => r.status === 200));
-  assert.equal((await get()).stops.length, 285);
+  assert.equal((await get()).stops.length, seed.length + 31);
 });
 
 test('alle Kategorien der Oberfläche gelten, ungültige Eingaben nicht', async () => {
@@ -120,6 +121,37 @@ test('alle Kategorien der Oberfläche gelten, ungültige Eingaben nicht', async 
   }
   for (const row of ['9999', '../x', null, id(1) + '\n']) assert.equal((await post({ action: 'save', row, place })).status, 404);
   assert.equal((await post({ action: 'save', row: id(1), place }, { 'Content-Type': 'text/plain' })).status, 415);
+});
+
+test('Update von Version 1: neue Orte kommen einmal dazu, Geändertes und Anmeldung bleiben', async () => {
+  const before = (await get()).stops;
+  sql(`$db->exec('DROP TABLE haltefinder_schema'); $db->exec('ALTER TABLE haltefinder_users DROP COLUMN session');
+    $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN 261 AND 9999 AND id NOT LIKE "neu%"');`);
+  const loads = await Promise.all([1, 2, 3, 4].map(get));
+  for (const d of loads) {
+    assert.equal(d.user, 'Änna');
+    assert.equal(d.stops.length, before.length);
+    assert.equal(d.stops.find(s => s.row === '2').name, 'Geändert');
+  }
+  sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '261'");`);
+  assert.equal((await get()).stops.length, before.length - 1); // Gelöschtes kommt nicht zurück
+});
+
+test('Anmeldung verlängert sich; überall abmelden trifft nur die eigene Person', async () => {
+  const fresh = await fetch(url, { headers: { Cookie: cookie } });
+  assert.equal(fresh.headers.get('set-cookie'), null); // höchstens einmal täglich
+  const old = sql(`$c = require '${join(dir, 'config.php')}'; $u = $db->query("SELECT * FROM haltefinder_users WHERE id = 'änna'")->fetch();
+    $t = time() + 1000; echo 'haltefinder=' . bin2hex($u['id']) . ".$t." . hash_hmac('sha256', "{$u['id']}|{$u['pin_hash']}|$t", $c['secret']);`);
+  const renewed = await fetch(url, { headers: { Cookie: old } });
+  assert.equal((await renewed.json()).user, 'Änna');
+  assert.match(renewed.headers.get('set-cookie'), /Max-Age=34560000/i);
+  const dora = (await login('Dora', '4711')).cookie.split(';')[0];
+  assert.equal((await post({ action: 'logout-all' })).status, 200);
+  assert.equal((await get()).user, null);
+  assert.equal((await post({ action: 'invite' }, { Cookie: old })).status, 401);
+  assert.equal((await post({ action: 'invite' }, { Cookie: dora })).status, 200);
+  cookie = (await login('Änna', '0123')).cookie.split(';')[0];
+  assert.equal((await get()).user, 'Änna');
 });
 
 test('neue PIN meldet andere Handys ab, Abmelden löscht das Cookie', async () => {
