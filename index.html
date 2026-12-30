@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#00539f">
+<meta name="apple-mobile-web-app-title" content="Haltefinder">
+<script>document.documentElement.dataset.theme=(t=>t==="light"||t==="dark"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")(localStorage.getItem("haltefinder.theme"))</script>
+<title>Mein Haltefinder</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="vendor/overpass/overpass-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+<script src="vendor/leaflet/leaflet.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</head><body>
+
+<header class="top">
+  <img src="icon.svg" alt="" width="40" height="40">
+  <h1>Mein Haltefinder</h1>
+  <button type="button" class="button" id="settingsButton">Einstellungen</button>
+</header>
+
+<section class="map-area" aria-label="Übersichtskarte">
+  <div id="map"></div>
+  <span class="map-count" id="mapCount">Lade Orte …</span>
+</section>
+
+<main class="panel">
+  <div class="chips" id="categories" role="group" aria-label="Kategorie"></div>
+
+  <section class="board" id="board" aria-labelledby="boardTitle">
+    <h2 id="boardTitle">Nächste Stopps</h2>
+    <p class="board-status" id="status" role="status">Standort wird gesucht …</p>
+    <ol id="results"></ol>
+    <p class="board-source" id="source" hidden>Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS,
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a></p>
+  </section>
+
+  <section class="position" aria-labelledby="positionTitle">
+    <div>
+      <h2 id="positionTitle">Dein Standort</h2>
+      <p id="position">Noch nicht ermittelt</p>
+      <p id="gpsmeta">Standortfreigabe erforderlich</p>
+    </div>
+    <button type="button" class="button" id="gpsButton">Aktualisieren</button>
+  </section>
+  <p class="version">Version <!--version-->Entwicklung<!--/version--></p>
+</main>
+
+<div class="action-bar"><button type="button" class="button" id="addButton">Ort hinzufügen</button><button type="button" class="button signal" id="searchButton">Stopps suchen</button></div>
+
+<dialog id="placeDialog" aria-labelledby="placeTitle">
+  <form id="placeForm" novalidate>
+    <div class="dialog-head"><h2 id="placeTitle">Ort hinzufügen</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <label>Name des Platzes <input id="placeName" type="text" maxlength="200" placeholder="z. B. Parkplatz an der A7" autocomplete="off"></label>
+    <label>Kategorie <select id="placeCategory"></select></label>
+    <label>Gespeicherte Liste <select id="placeList"></select></label>
+    <label>Notiz (optional) <textarea id="placeNote" rows="2" maxlength="1000" placeholder="z. B. Spielplatz, Einfahrt …"></textarea></label>
+    <h3>Standort</h3>
+    <p class="hint">Tippe auf die genaue Stelle oder schiebe sie unter das Kreuz.</p>
+    <div class="picker"><div id="pickerMap"></div></div>
+    <div class="button-row">
+      <button type="button" class="button" id="pickerCenterButton">Kreuz übernehmen</button>
+      <button type="button" class="button" id="pickerGpsButton">Mein GPS-Standort</button>
+    </div>
+    <p id="placeCoords" role="status"></p>
+    <div class="dialog-foot">
+      <p class="message" id="placeMessage" role="alert"></p>
+      <button type="submit" class="button signal" id="placeSave">Ort speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="loginDialog" aria-labelledby="loginTitle">
+  <form id="loginForm">
+    <div class="dialog-head"><h2 id="loginTitle">Anmelden</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <label>Benutzername <input id="loginUser" name="username" type="text" maxlength="100" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>PIN <input id="loginPin" name="password" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="current-password" required></label>
+    <p class="message" id="loginMessage" role="alert"></p>
+    <button type="submit" class="button signal">Anmelden</button>
+    <p class="hint">Dieses Handy bleibt danach angemeldet.</p>
+  </form>
+</dialog>
+
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <form id="settingsForm">
+    <div class="dialog-head"><h2 id="settingsTitle">Einstellungen</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <div class="account"><p id="accountText"></p><button type="button" class="button" id="accountButton"></button></div>
+    <fieldset id="settingsCategories"><legend>Meine Kategorien</legend></fieldset>
+    <label>Navigieren mit <select id="settingNavigation"></select></label>
+    <label>Anzahl der Stopps <select id="settingCount"><option>3</option><option>5</option><option>10</option></select></label>
+    <label>Darstellung <select id="settingTheme"><option value="auto">Wie das Handy</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></label>
+    <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung</label>
+    <p class="message" id="settingsMessage" role="alert"></p>
+  </form>
+  <form id="pinForm" class="member" hidden>
+    <h3>Person einladen</h3>
+    <p class="hint">Der Link gilt 7 Tage und für eine Person. Sie wählt Benutzername und PIN selbst.</p>
+    <button type="button" class="button" id="inviteButton">Einladung teilen</button>
+    <label id="inviteBox" hidden>Einladungslink <input id="inviteLink" type="text" readonly></label>
+    <h3>Eigene PIN ändern</h3>
+    <label>Neue PIN (4 bis 12 Ziffern) <input id="newPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <p class="message" id="memberMessage" role="alert"></p>
+    <button type="submit" class="button" id="pinSave">PIN ändern</button>
+  </form>
+</dialog>
+
+<dialog id="setupDialog" aria-labelledby="setupTitle">
+  <form id="setupForm">
+    <div class="dialog-head"><h2 id="setupTitle">Haltefinder einrichten</h2></div>
+    <h3>Datenbank</h3>
+    <p class="hint">Lege in cPanel unter „MySQL-Datenbanken“ eine Datenbank und einen Benutzer mit allen Rechten an und trage beides hier ein.</p>
+    <label>Name der Datenbank <input id="setupDatabase" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>Datenbank-Benutzer <input id="setupDbUser" type="text" maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>Datenbank-Passwort <input id="setupDbPassword" type="password" autocomplete="off"></label>
+    <h3>Erster Benutzer</h3>
+    <p class="hint">Damit meldest du dich an. Weitere Personen lädst du später in den Einstellungen ein.</p>
+    <label>Benutzername <input id="setupName" type="text" maxlength="100" autocomplete="username" autocorrect="off" spellcheck="false" required></label>
+    <label>PIN (4 bis 12 Ziffern) <input id="setupPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <div class="dialog-foot">
+      <p class="message" id="setupMessage" role="alert"></p>
+      <button type="submit" class="button signal" id="setupSave">Einrichten</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="joinDialog" aria-labelledby="joinTitle">
+  <form id="joinForm">
+    <div class="dialog-head"><h2 id="joinTitle">Du bist eingeladen</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <p>Wähle einen Benutzernamen und eine PIN. Dann kannst du Orte hinzufügen und ändern.</p>
+    <label>Benutzername <input id="joinName" type="text" maxlength="100" autocomplete="username" autocorrect="off" spellcheck="false" required></label>
+    <label>PIN (4 bis 12 Ziffern) <input id="joinPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <p class="message" id="joinMessage" role="alert"></p>
+    <button type="submit" class="button signal" id="joinSave">Mitmachen</button>
+  </form>
+</dialog>
+
+<p class="toast" id="toast" role="status" hidden></p>
+</body></html>

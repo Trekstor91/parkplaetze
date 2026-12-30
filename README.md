@@ -1,1 +1,73 @@
-# parkplaetze
+# Mein Haltefinder
+
+Rastplätze und Stopps unterwegs finden: Karte, die nächsten 5 Stopps in Fahrtrichtung, eigene Orte auf allen Geräten.
+Nachbau der gleichnamigen Google-Apps-Script-App für normalen Webspace mit PHP (z. B. cPanel). MySQL-Datenbank, kein Build.
+
+Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet sie wie eine App.
+
+## Einmalige Einrichtung
+
+**In cPanel**
+
+1. Unter „FTP-Konten“ ein eigenes Konto anlegen, dessen Verzeichnis der Zielordner ist (z. B. `public_html/haltefinder`).
+2. Unter „MySQL-Datenbanken“ eine Datenbank und einen Benutzer anlegen und den Benutzer der Datenbank mit allen Rechten zuordnen.
+
+**In GitHub** unter Settings → Secrets and variables → Actions
+
+| Art | Name | Inhalt |
+| --- | --- | --- |
+| Secret | `FTP_SERVER` | Servername aus cPanel; muss zum TLS-Zertifikat passen |
+| Secret | `FTP_USERNAME` | vollständiger Name des FTP-Kontos |
+| Secret | `FTP_PASSWORD` | Passwort des FTP-Kontos |
+| Variable | `FTP_DIR` | `.` wenn das Konto direkt im Zielordner landet, sonst der Pfad |
+| Variable | `APP_URL` | `https://…` der App; optional, prüft nach dem Upload die Live-Seite |
+
+**Erster Aufruf:** Nach dem ersten Upload die Seite über https:// öffnen. Die App fragt nach Datenbank, erstem Benutzernamen und PIN,
+legt die Tabellen an, übernimmt die 254 Orte und schreibt `config.php`. Danach ist die Einrichtung gesperrt.
+
+**Weitere Personen:** Jeder Angemeldete kann unter „Einstellungen“ → „Person einladen“ einen Link teilen (7 Tage gültig, für eine Person).
+Eine Admin-Rolle gibt es nicht. Jedes Handy bleibt ein Jahr angemeldet.
+
+Benötigt PHP 7.4 oder neuer mit `pdo_mysql` und MySQL/MariaDB. Liegt die Datenbank nicht auf demselben Server, nach der Einrichtung `host` in `config.php` ändern.
+
+## Release
+
+Jede Änderung auf `main` läuft automatisch durch: Tests → Paket bauen → FTPS-Upload mit Zurücklesen → Live-Prüfung → Release mit ZIP.
+Das erste Release ist `v1.0.0`, danach steigt die letzte Stelle. Für größere Sprünge: Actions → Release → „Run workflow“ → `minor` oder `major`.
+Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dateien lösen nichts aus.
+
+- Der Upload löscht auf dem Server nichts. `config.php` und die Datenbank bleiben unangetastet.
+- **Zurück zu einer alten Version:** die Änderung auf `main` per Revert zurücknehmen, oder das ZIP eines Releases im cPanel-Dateimanager entpacken.
+- **Sicherung der Orte:** in phpMyAdmin die Tabellen `haltefinder_*` exportieren.
+- **Person entfernen** (auch bei vergessener PIN, danach neu einladen): in phpMyAdmin die Zeile in `haltefinder_users` löschen.
+- **Neu einrichten:** `config.php` löschen und die Seite sofort neu öffnen; vorhandene Orte bleiben erhalten.
+
+## Aufbau
+
+| Pfad | Inhalt |
+| --- | --- |
+| `index.html`, `css/style.css`, `icon.svg` | Oberfläche |
+| `js/app.js`, `js/search.js` | Bedienung, GPS und Karten; Suche |
+| `api.php` | Einrichtung, Anmeldung, Einladungen, Orte |
+| `data/stops.json` | Grundbestand für die Einrichtung, 254 Orte, Export aus dem Original vom 30.12.2026 |
+| `vendor/` | Leaflet 1.9.4, Schrift Overpass (OFL) |
+| `scripts/`, `.github/workflows/` | Bauen, Hochladen, Tests und Release |
+
+## Suche
+
+1. Orte nach Kategorie filtern.
+2. Ist die Fahrtrichtung bekannt: nur Orte, deren Luftlinien-Richtung höchstens 75° davon abweicht.
+3. Für die 25 nächsten (Luftlinie) Fahrzeit und Strecke abrufen, die schnellsten anzeigen (3, 5 oder 10).
+4. Ohne Routendienst: Sortierung nach Luftlinie.
+
+## Daten
+
+- Ansehen und Suchen geht ohne Anmeldung, Hinzufügen und Ändern nur mit. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
+- Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
+- Bei jeder Suche geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
+  Kartenkacheln kommen von `tile.openstreetmap.org`.
+
+## Entwicklung
+
+    npm start      # http://localhost:8080, braucht MySQL auf localhost
+    npm test       # Suche und api.php (Node 20+, PHP; Datenbank haltefinder_test, Benutzer und Passwort „test“ auf 127.0.0.1)
