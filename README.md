@@ -67,7 +67,7 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 
 ## Daten
 
-- Ansehen und Suchen geht ohne Anmeldung, Hinzufügen und Ändern nur mit. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
+- Orte sehen, suchen, hinzufügen und ändern geht nur mit Anmeldung. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
 - Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
 - Bei jeder Suche geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.

@@ -13,7 +13,7 @@ const CONFIG = __DIR__ . '/config.php';
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
-const SCHEMA = 4; // Stand der Datenbank, siehe upgrade()
+const SCHEMA = 5; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
@@ -87,10 +87,11 @@ function upgrade(PDO $db): void {
         $version = (int) (run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn() ?: 1);
         if ($version < SCHEMA) {
             $db->beginTransaction();
-            insertStops($db, [1 => 260, 2 => 272, 3 => 282][$version]); // höchste Nummer, die die alte Version kannte
+            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282][$version]); // höchste Nummer, die die alte Version kannte
             refreshStops($db);
             // Doppelte Orte aus dem Original; von Personen geänderte bleiben
             $db->exec("DELETE FROM haltefinder_places WHERE id IN ('196', '197', '219', '220') AND changed_by IS NULL");
+            $db->exec("DELETE FROM haltefinder_places WHERE id = '171'"); // Parkplatz an der A1, auf Wunsch entfernt
             $db->exec('DELETE FROM haltefinder_schema');
             $db->exec('INSERT INTO haltefinder_schema (version) VALUES (' . SCHEMA . ')');
             $db->commit();
@@ -376,7 +377,7 @@ function handle(): array {
         return account(null);
     }
     $user = currentUser($db, $config['secret']);
-    if ($action === 'load') return ['stops' => allStops($db)] + account($user);
+    if ($action === 'load') return ($user ? ['stops' => allStops($db)] : []) + account($user); // Orte nur für Angemeldete
     if (!$user) throw new ApiError('Bitte zuerst anmelden.', 401);
     if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
     if ($action === 'settings') return ['settings' => saveSettings($db, $user, $input['settings'] ?? null)];

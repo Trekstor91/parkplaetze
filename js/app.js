@@ -25,11 +25,12 @@ const STYLES = {
 
 let stops = [], snapshot = '', user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
-let current = null, heading = null, watchId = null, previousFix = null, searchId = 0;
+let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
 let map = null, userMarker = null, markerLayer = null;
 let pickerMap = null, pickerMarker = null, picked = null, editingRow = null, afterLogin = null, toastTimer;
 
 const coords = (p, digits) => p.lat.toFixed(digits) + ', ' + p.lng.toFixed(digits);
+const SIGNED_OUT = 'Melde dich an, um die Orte zu sehen.';
 const setStatus = text => { $('status').textContent = text; };
 
 function element(tag, className, text) {
@@ -73,8 +74,16 @@ async function api(body) {
 }
 
 async function loadStops() {
+  const id = ++loadId;
   const data = await api();
+  if (id !== loadId) return; // inzwischen neu geladen, an- oder abgemeldet
   if (data.setup) { openSetup(); return; }
+  if (!data.user) {
+    const expired = Boolean(user);
+    signedOut();
+    if (expired && !document.querySelector('dialog[open]')) withLogin(() => {});
+    return;
+  }
   useAccount(data);
   const next = JSON.stringify(data.stops);
   if (next === snapshot) return;
@@ -83,6 +92,25 @@ async function loadStops() {
   stops = data.stops;
   drawMarkers();
   if (first) fitMap();
+  if ($('status').textContent === SIGNED_OUT) setStatus(current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
+}
+
+/** Nimmt nach dem Abmelden alle Orte vom Bildschirm. */
+function signedOut() {
+  user = null;
+  loadId++;
+  searchId = searchId && searchId + 1; // eine laufende Suche zeigt nichts mehr an
+  stops = [];
+  snapshot = '';
+  map?.closePopup();
+  drawMarkers();
+  $('results').replaceChildren();
+  $('source').hidden = true;
+  $('searchButton').disabled = false;
+  $('searchButton').textContent = 'Stopps suchen';
+  $('board').removeAttribute('aria-busy');
+  setStatus(SIGNED_OUT);
+  if ($('settingsDialog').open) fillSettings();
 }
 
 // ---------- GPS ----------
@@ -128,10 +156,11 @@ function startGPS() {
 
 // ---------- Suche ----------
 async function search() {
-  if (!current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
   if (!stops.length) {
     try { await loadStops(); } catch (e) { setStatus('Die Orte konnten nicht geladen werden. ' + e.message); return; }
   }
+  if (!user) { withLogin(search); return; }
+  if (!current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
   const id = ++searchId; // nur die jüngste Suche darf anzeigen
   setStatus('Suche läuft …');
   $('searchButton').disabled = true;
@@ -174,7 +203,7 @@ function drawCategories() {
       category = name;
       [...$('categories').children].forEach(c => c.setAttribute('aria-pressed', c === chip));
       drawMarkers();
-      if (searchId) search();
+      if (searchId && user) search();
     });
     return chip;
   }));
@@ -214,7 +243,7 @@ function popup(p) {
 function drawMarkers() {
   const items = visibleStops().filter(p => category === 'Alle' || p.category === category);
   if (!map) return;
-  $('mapCount').textContent = items.length + ' Orte';
+  $('mapCount').textContent = user ? items.length + ' Orte' : 'Nicht angemeldet';
   markerLayer.clearLayers();
   for (const p of items) {
     const icon = L.divIcon({ className: 'marker', html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
@@ -233,7 +262,7 @@ function withLogin(action) {
   $('loginMessage').textContent = '';
   $('loginUser').value = localStorage.getItem('haltefinder.user') || '';
   $('loginPin').value = '';
-  $('loginDialog').showModal();
+  if (!$('loginDialog').open) $('loginDialog').showModal();
   $($('loginUser').value ? 'loginPin' : 'loginUser').focus();
 }
 
@@ -245,6 +274,7 @@ async function login(event) {
     useAccount(await api({ action: 'login', user: $('loginUser').value, pin: $('loginPin').value }));
     localStorage.setItem('haltefinder.user', user);
     $('loginDialog').close();
+    await loadStops().catch(e => toast(e.message));
     afterLogin?.();
   } catch (e) {
     $('loginMessage').textContent = e.message;
@@ -307,6 +337,7 @@ async function join(event) {
     $('joinForm').reset();
     $('joinDialog').close();
     toast('Willkommen, ' + user + '!');
+    await loadStops().catch(e => toast(e.message));
   } catch (e) {
     $('joinMessage').textContent = e.message;
   } finally {
@@ -384,8 +415,7 @@ async function logoutAll() {
   if (!confirm('Dich auf allen Handys abmelden?')) return;
   try {
     await api({ action: 'logout-all' });
-    user = null;
-    fillSettings();
+    signedOut();
     toast('Auf allen Handys abgemeldet');
   } catch (e) { $('memberMessage').textContent = e.message; }
 }
@@ -430,8 +460,7 @@ async function switchAccount() {
   if (!user) { withLogin(() => {}); return; }
   try {
     await api({ action: 'logout' });
-    user = null;
-    fillSettings();
+    signedOut();
   } catch (e) { $('settingsMessage').textContent = e.message; }
 }
 
@@ -446,7 +475,7 @@ function initSettings() {
   $('settingsButton').addEventListener('click', openSettings);
   $('settingsForm').addEventListener('change', changeSettings);
   $('settingsForm').addEventListener('submit', e => e.preventDefault());
-  $('settingsDialog').addEventListener('close', () => { if (searchId) search(); });
+  $('settingsDialog').addEventListener('close', () => { if (searchId && user) search(); });
   $('accountButton').addEventListener('click', switchAccount);
   $('inviteButton').addEventListener('click', shareInvite);
   $('inviteLink').addEventListener('focus', e => e.target.select());
@@ -558,7 +587,11 @@ async function start() {
   // Änderungen anderer Geräte übernehmen, sobald die App wieder in den Vordergrund kommt.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStops().catch(() => {}); });
   startGPS();
-  try { await loadStops(); openInvite(); } catch (e) {
+  try {
+    await loadStops();
+    openInvite();
+    if (!user && !document.querySelector('dialog[open]')) withLogin(() => {});
+  } catch (e) {
     $('mapCount').textContent = 'Orte nicht geladen';
     toast(e.message);
   }
