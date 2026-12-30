@@ -8,7 +8,7 @@ AddType application/manifest+json .webmanifest
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
-  RewriteRule ^\.git(/|$) - [F]
+  RewriteRule ^(\.git|data)(/|$) - [F]
 </IfModule>
 
 <IfModule mod_headers.c>

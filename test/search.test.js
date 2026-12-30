@@ -12,7 +12,7 @@ const names = r => r.stops.map(s => s.name).sort();
 console.warn = () => {};
 
 test('Datenbestand ist vollständig und gültig', () => {
-  assert.equal(original.length, 250);
+  assert.equal(original.length, 249);
   assert.equal(new Set(stops.map(s => s.row)).size, stops.length);
   assert.ok(stops.every(s => s.name && CATEGORIES.includes(s.category) && Number.isFinite(s.lat) && Number.isFinite(s.lng)));
 });

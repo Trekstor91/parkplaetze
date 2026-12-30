@@ -53,7 +53,7 @@ jobs:
         run: |
           if [[ -z $APP_URL ]]; then echo '::warning::APP_URL ist nicht gesetzt, die Live-Seite wurde nicht geprüft.'; exit; fi
           curl -fsSL --retry 3 --max-time 30 "${APP_URL%/}/index.html" | grep -qF "Version $VERSION<"
-          curl -fsSL --retry 3 --max-time 30 "${APP_URL%/}/api.php" | jq -e '.setup == true or (.stops | length > 0)'
+          curl -fsSL --retry 3 --max-time 30 "${APP_URL%/}/api.php" | jq -e '.setup == true or has("user")'
       - name: Release anlegen
         env:
           GH_TOKEN: ${{ github.token }}

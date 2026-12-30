@@ -67,7 +67,7 @@ test('Grundbestand liegt unverändert in der Datenbank', async () => {
 
 test('schreiben nur nach Anmeldung', async () => {
   const anonymous = { Cookie: '' };
-  assert.equal((await fetch(url).then(r => r.json())).user, null);
+  assert.deepEqual(await fetch(url).then(r => r.json()), { user: null, settings: null }); // keine Orte ohne Anmeldung
   for (const action of ['save', 'settings', 'invite', 'pin']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
   const forged = { Cookie: 'haltefinder=' + Buffer.from('änna').toString('hex') + '.99999999999.' + 'a'.repeat(64) };
   assert.equal((await post({ action: 'save', row: id(1), place }, forged)).status, 401);
@@ -156,7 +156,7 @@ test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async (
   const before = (await get()).stops.length;
   sql(`$db->exec('UPDATE haltefinder_schema SET version = 3');
     $db->exec("INSERT INTO haltefinder_places (id, name, category, list, note, lat, lng, changed_by) VALUES
-      ('196', 'A', 'Parkplatz mit WC', '', '', 53, 7, NULL), ('197', 'B', 'Parkplatz mit WC', '', '', 53, 7, 'Änna')");`);
+      ('196', 'A', 'Parkplatz mit WC', '', '', 53, 7, NULL), ('197', 'B', 'Parkplatz mit WC', '', '', 53, 7, 'Änna'), ('171', 'C', 'Parkplatz ohne WC', '', '', 53, 7, 'Änna')");`);
   const { stops } = await get();
   assert.equal(stops.length, before + 1);
   assert.equal(stops.find(s => s.row === '197').name, 'B');
