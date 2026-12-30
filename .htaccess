@@ -1,3 +1,4 @@
+# BEGIN Haltefinder (wird bei jedem Upload ersetzt, Zeilen außerhalb bleiben erhalten)
 Options -Indexes
 AddType application/manifest+json .webmanifest
 
@@ -19,3 +20,4 @@ AddType application/manifest+json .webmanifest
     Header set Cache-Control "no-cache"
   </FilesMatch>
 </IfModule>
+# END Haltefinder
