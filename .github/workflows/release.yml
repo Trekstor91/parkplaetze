@@ -37,11 +37,12 @@ jobs:
           scripts/build.sh "$version" "$RUNNER_TEMP/haltefinder"
           (cd "$RUNNER_TEMP/haltefinder" && zip -qr "../haltefinder-$version.zip" .)
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Per FTPS hochladen
+      - name: Per FTP hochladen
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_TLS: ${{ vars.FTP_TLS }}
           FTP_DIR: ${{ vars.FTP_DIR || secrets.FTP_DIR }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp

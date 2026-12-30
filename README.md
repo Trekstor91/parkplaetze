@@ -16,11 +16,14 @@ Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet
 
 | Art | Name | Inhalt |
 | --- | --- | --- |
-| Secret | `FTP_SERVER` | Servername aus cPanel; muss zum TLS-Zertifikat passen |
+| Secret | `FTP_SERVER` | Servername aus cPanel |
 | Secret | `FTP_USERNAME` | vollständiger Name des FTP-Kontos |
 | Secret | `FTP_PASSWORD` | Passwort des FTP-Kontos |
 | Variable oder Secret | `FTP_DIR` | `.` wenn das Konto direkt im Zielordner landet, sonst der Pfad |
 | Variable oder Secret | `APP_URL` | `https://…` der App; optional, prüft nach dem Upload die Live-Seite |
+| Variable | `FTP_TLS` | optional: `yes` überträgt verschlüsselt; `FTP_SERVER` muss dann zum TLS-Zertifikat passen |
+
+Ohne `FTP_TLS` gehen FTP-Passwort und Dateien unverschlüsselt durchs Internet. Deshalb ein eigenes FTP-Konto nur für diesen Ordner verwenden.
 
 **Erster Aufruf:** Nach dem ersten Upload die Seite über https:// öffnen. Die App fragt nach Datenbank, erstem Benutzernamen und PIN,
 legt die Tabellen an, übernimmt die 254 Orte und schreibt `config.php`. Danach ist die Einrichtung gesperrt.
@@ -32,7 +35,7 @@ Benötigt PHP 7.4 oder neuer mit `pdo_mysql` und MySQL/MariaDB. Liegt die Datenb
 
 ## Release
 
-Jede Änderung auf `main` läuft automatisch durch: Tests → Paket bauen → FTPS-Upload mit Zurücklesen → Live-Prüfung → Release mit ZIP.
+Jede Änderung auf `main` läuft automatisch durch: Tests → Paket bauen → FTP-Upload mit Zurücklesen → Live-Prüfung → Release mit ZIP.
 Das erste Release ist `v1.0.0`, danach steigt die letzte Stelle. Für größere Sprünge: Actions → Release → „Run workflow“ → `minor` oder `major`.
 Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dateien lösen nichts aus.
 
