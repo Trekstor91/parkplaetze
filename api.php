@@ -13,10 +13,11 @@ const CONFIG = __DIR__ . '/config.php';
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
-const SCHEMA = 12; // Stand der Datenbank, siehe upgrade()
+const SCHEMA = 13; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
+const RESET_SECONDS = 86400; // Links für eine vergessene PIN gelten einen Tag und nur einmal
 // Spritpreise: https://creativecommons.tankerkoenig.de – eine Anfrage je Minute und Schlüssel, nur auf Wunsch einer Person
 const FUEL_API = 'https://creativecommons.tankerkoenig.de/json/';
 const FUEL_PAUSE = 60;
@@ -37,6 +38,9 @@ const TABLES = [
     'CREATE TABLE IF NOT EXISTS haltefinder_stations (id VARCHAR(40) PRIMARY KEY, station VARCHAR(40) NOT NULL, label VARCHAR(200) NOT NULL,
         lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, at INT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS haltefinder_favorites (user_id VARCHAR(100) NOT NULL, place_id VARCHAR(40) NOT NULL, PRIMARY KEY (user_id, place_id))',
+    // höchstens ein Link je Person
+    'CREATE TABLE IF NOT EXISTS haltefinder_resets (user_id VARCHAR(100) PRIMARY KEY, token_hash CHAR(64) NOT NULL, expires INT NOT NULL,
+        created_by VARCHAR(100) NOT NULL)',
 ];
 const TABLE_OPTIONS = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin';
 
@@ -99,7 +103,7 @@ function upgrade(PDO $db): void {
         $version = (int) (run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn() ?: 1);
         if ($version < SCHEMA) {
             $db->beginTransaction();
-            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509, 9 => 613, 10 => 644, 11 => 644][$version]); // höchste Nummer, die die alte Version kannte
+            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509, 9 => 613, 10 => 644, 11 => 644, 12 => 644][$version]); // höchste Nummer, die die alte Version kannte
             refreshStops($db);
             // Doppelte Orte aus dem Original; von Personen geänderte bleiben
             $db->exec("DELETE FROM haltefinder_places WHERE id IN ('196', '197', '219', '220') AND changed_by IS NULL");
@@ -122,6 +126,9 @@ function upgradeTables(PDO $db): void {
     // session steigt mit „Auf allen Handys abmelden“ und macht alte Cookies ungültig
     if (!run($db, "SHOW COLUMNS FROM haltefinder_users LIKE 'session'")->fetch()) {
         $db->exec('ALTER TABLE haltefinder_users ADD COLUMN session INT NOT NULL DEFAULT 0');
+    }
+    if (!run($db, "SHOW COLUMNS FROM haltefinder_favorites LIKE 'note'")->fetch()) {
+        $db->exec("ALTER TABLE haltefinder_favorites ADD COLUMN note VARCHAR(300) NOT NULL DEFAULT ''");
     }
     // one_sided: nur von einer Fahrbahnseite erreichbar
     if (!run($db, "SHOW COLUMNS FROM haltefinder_places LIKE 'one_sided'")->fetch()) {
@@ -267,7 +274,7 @@ function login(PDO $db, string $name, string $pin): array {
 function account(?array $user): array {
     if (!$user) return ['user' => null, 'settings' => null];
     $settings = json_decode($user['settings'] ?? 'null', true);
-    return ['user' => $user['name'], 'settings' => $settings ? $settings + ['fuel' => 'e5'] : null];
+    return ['user' => $user['name'], 'settings' => $settings ? $settings + ['fuel' => 'e5', 'share' => true] : null];
 }
 
 function invite(PDO $db, array $user): string {
@@ -298,6 +305,41 @@ function joinByInvite(PDO $db, array $in): array {
     return findUser($db, $id);
 }
 
+/** Jede angemeldete Person kann einer anderen einen Link für eine neue PIN geben. Die Betroffene sieht das und kann ihn ungültig machen. */
+function resetLink(PDO $db, array $user, $name): string {
+    $other = findUser($db, userKey(text($name, 100)));
+    if (!$other) throw new ApiError('Diese Person gibt es nicht.', 404);
+    if ($other['id'] === $user['id']) throw new ApiError('Deine eigene PIN änderst du direkt in den Einstellungen.', 422);
+    $token = bin2hex(random_bytes(16));
+    run($db, 'DELETE FROM haltefinder_resets WHERE expires <= ?', [time()]);
+    run($db, 'REPLACE INTO haltefinder_resets (user_id, token_hash, expires, created_by) VALUES (?, ?, ?, ?)',
+        [$other['id'], hash('sha256', $token), time() + RESET_SECONDS, $user['name']]);
+    return $token;
+}
+
+function pendingReset(PDO $db, array $user): ?array {
+    return run($db, 'SELECT created_by AS `by`, expires FROM haltefinder_resets WHERE user_id = ? AND expires > ?', [$user['id'], time()])->fetch() ?: null;
+}
+
+function resetPin(PDO $db, array $in): array {
+    $pin = $in['pin'] ?? null;
+    checkPerson('x', $pin);
+    $values = [hash('sha256', text($in['token'] ?? null, 100)), time()];
+    $id = run($db, 'SELECT user_id FROM haltefinder_resets WHERE token_hash = ? AND expires > ?', $values)->fetchColumn();
+    // Von gleichzeitigen Versuchen löscht nur einer die Zeile: Der Link gilt einmal.
+    if ($id === false || !run($db, 'DELETE FROM haltefinder_resets WHERE token_hash = ? AND expires > ?', $values)->rowCount()) {
+        throw new ApiError('Dieser Link ist abgelaufen oder wurde schon benutzt. Bitte lass dir einen neuen schicken.', 410);
+    }
+    $user = findUser($db, $id);
+    if (!$user) throw new ApiError('Diese Person gibt es nicht.', 404);
+    run($db, 'DELETE FROM haltefinder_logins WHERE who = ?', [hash('sha256', "user|$id")]);
+    return changePin($db, $user, $pin);
+}
+
+function people(PDO $db, array $user): array {
+    return run($db, 'SELECT name FROM haltefinder_users WHERE id <> ? ORDER BY id', [$user['id']])->fetchAll(PDO::FETCH_COLUMN);
+}
+
 function changePin(PDO $db, array $user, $pin): array {
     checkPerson($user['name'], $pin);
     run($db, 'UPDATE haltefinder_users SET pin_hash = ? WHERE id = ?', [password_hash($pin, PASSWORD_DEFAULT), $user['id']]);
@@ -313,6 +355,7 @@ function saveSettings(PDO $db, array $user, $in): array {
         'theme' => in_array($in['theme'] ?? null, ['auto', 'light', 'dark'], true) ? $in['theme'] : 'auto',
         'count' => in_array($in['count'] ?? null, [3, 5, 10], true) ? $in['count'] : 5,
         'ahead' => ($in['ahead'] ?? true) !== false,
+        'share' => ($in['share'] ?? true) !== false, // andere sehen meine Favoriten
         'fuel' => in_array($in['fuel'] ?? null, ['e5', 'e10', 'diesel', ''], true) ? $in['fuel'] : 'e5',
     ];
     if (!$clean['categories']) throw new ApiError('Mindestens eine Kategorie muss ausgewählt sein.', 422);
@@ -331,11 +374,28 @@ function favorites(PDO $db, array $user): array {
         [$user['id']])->fetchAll(PDO::FETCH_COLUMN);
 }
 
-function setFavorite(PDO $db, array $user, $id, bool $on): array {
+/** Eigene Kommentare (Ort => Text) und die Favoriten der anderen, soweit sie sie zeigen */
+function favoriteNotes(PDO $db, array $user): array {
+    $notes = $shared = [];
+    $rows = run($db, 'SELECT f.user_id, f.place_id, f.note, u.name, u.settings FROM haltefinder_favorites f JOIN haltefinder_users u ON u.id = f.user_id
+        JOIN haltefinder_places p ON p.id = f.place_id ORDER BY p.position, u.id')->fetchAll();
+    foreach ($rows as $f) {
+        if ($f['user_id'] === $user['id']) {
+            if ($f['note'] !== '') $notes[$f['place_id']] = $f['note'];
+        } elseif ((json_decode($f['settings'] ?? 'null', true)['share'] ?? true) !== false) {
+            $shared[] = ['row' => $f['place_id'], 'user' => $f['name'], 'note' => $f['note']];
+        }
+    }
+    return ['notes' => (object) $notes, 'shared' => $shared];
+}
+
+/** note: null lässt den Kommentar, wie er ist */
+function setFavorite(PDO $db, array $user, $id, bool $on, $note): array {
     $id = is_string($id) ? $id : '';
     if ($on) {
         if (!run($db, 'SELECT 1 FROM haltefinder_places WHERE id = ?', [$id])->fetchColumn()) throw new ApiError('Dieser Ort wurde nicht gefunden.', 404);
         run($db, 'INSERT IGNORE INTO haltefinder_favorites (user_id, place_id) VALUES (?, ?)', [$user['id'], $id]);
+        if (is_string($note)) run($db, 'UPDATE haltefinder_favorites SET note = ? WHERE user_id = ? AND place_id = ?', [text($note, 300), $user['id'], $id]);
     } else run($db, 'DELETE FROM haltefinder_favorites WHERE user_id = ? AND place_id = ?', [$user['id'], $id]);
     return favorites($db, $user);
 }
@@ -368,6 +428,23 @@ function savePlace(PDO $db, array $user, $id, $place): array {
         lat = VALUES(lat), lng = VALUES(lng), one_sided = VALUES(one_sided), changed_by = VALUES(changed_by), changed_at = VALUES(changed_at)',
         [$id, $p['name'], $p['category'], $p['list'], $p['note'], $p['lat'], $p['lng'], (int) $p['oneSided'], $user['name']]);
     return ['row' => $id] + $p;
+}
+
+/** Löscht einen Ort für alle. Standard-Orte kommen durch ein Update nicht zurück. */
+function deletePlace(PDO $db, array $user, $id): string {
+    $id = is_string($id) ? $id : '';
+    $place = run($db, 'SELECT * FROM haltefinder_places WHERE id = ?', [$id])->fetch();
+    if (!$place) throw new ApiError('Dieser Ort wurde nicht gefunden.', 404);
+    $db->beginTransaction();
+    try {
+        foreach (['places WHERE id', 'favorites WHERE place_id', 'stations WHERE id'] as $where) run($db, "DELETE FROM haltefinder_$where = ?", [$id]);
+        $db->commit();
+    } catch (Throwable $e) {
+        $db->rollBack();
+        throw $e;
+    }
+    error_log('Haltefinder: Ort gelöscht von ' . $user['name'] . ': ' . json_encode($place, JSON_UNESCAPED_UNICODE)); // für den Notfall
+    return $id;
 }
 
 // ---------- Spritpreise ----------
@@ -591,9 +668,9 @@ function handle(): array {
     if (!is_array($config) || strlen($config['secret'] ?? '') < 32) throw new ApiError('config.php ist beschädigt.', 500);
     $db = connect($config);
     upgrade($db);
-    if ($action === 'login' || $action === 'join') {
-        $user = $action === 'join' ? joinByInvite($db, $input)
-            : login($db, text($input['user'] ?? null, 100), text($input['pin'] ?? null, 12));
+    if ($action === 'login' || $action === 'join' || $action === 'reset') {
+        $user = $action === 'join' ? joinByInvite($db, $input) : ($action === 'reset' ? resetPin($db, $input)
+            : login($db, text($input['user'] ?? null, 100), text($input['pin'] ?? null, 12)));
         startSession($user, $config['secret']);
         return account($user);
     }
@@ -602,10 +679,17 @@ function handle(): array {
         return account(null);
     }
     $user = currentUser($db, $config['secret']);
-    if ($action === 'load') return ($user ? ['stops' => allStops($db), 'favorites' => favorites($db, $user), 'fuel' => fuelKey($db) !== ''] : []) + account($user); // Orte nur für Angemeldete
+    if ($action === 'load') return ($user ? ['stops' => allStops($db), 'favorites' => favorites($db, $user), 'fuel' => fuelKey($db) !== '',
+        'people' => people($db, $user), 'reset' => pendingReset($db, $user)] + favoriteNotes($db, $user) : []) + account($user); // Orte nur für Angemeldete
     if (!$user) throw new ApiError('Bitte zuerst anmelden.', 401);
     if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
-    if ($action === 'favorite') return ['favorites' => setFavorite($db, $user, $input['row'] ?? null, ($input['on'] ?? null) === true)];
+    if ($action === 'favorite') return ['favorites' => setFavorite($db, $user, $input['row'] ?? null, ($input['on'] ?? null) === true, $input['note'] ?? null)] + favoriteNotes($db, $user);
+    if ($action === 'delete') return ['deleted' => deletePlace($db, $user, $input['row'] ?? null)];
+    if ($action === 'reset-link') return ['token' => resetLink($db, $user, $input['user'] ?? null)];
+    if ($action === 'reset-cancel') {
+        run($db, 'DELETE FROM haltefinder_resets WHERE user_id = ?', [$user['id']]);
+        return ['reset' => null];
+    }
     if ($action === 'settings') return ['settings' => saveSettings($db, $user, $input['settings'] ?? null)];
     if ($action === 'fuel') return fuelPrices($db, $input['rows'] ?? null);
     if ($action === 'fuel-near') return fuelNear($db, $input['lat'] ?? null, $input['lng'] ?? null);

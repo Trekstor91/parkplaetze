@@ -185,6 +185,27 @@ export function alternatives(places, stops, index, total, strategy, favorites = 
   return [...first, ...others];
 }
 
+/** Ankunft an jedem Stopp und am Ziel in Millisekunden; pause in Sekunden je Stopp. */
+export function arrivals(parts, start, pause) {
+  let time = start;
+  return parts.map((seconds, i) => (time += (seconds + (i ? pause : 0)) * 1000));
+}
+
+/** „gegen 14:20 Uhr“, auf 5 Minuten gerundet, bei einem anderen Tag mit „morgen“ oder dem Wochentag. */
+export function whenText(time, now = Date.now()) {
+  const date = new Date(Math.round(time / 300000) * 300000), midnight = ms => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(date) - midnight(now)) / 86400000);
+  const day = days === 0 ? '' : days === 1 ? 'morgen ' : date.toLocaleDateString('de-DE', { weekday: 'long' }) + ' ';
+  return day + 'gegen ' + date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+}
+
+/** Der Plan als Nachricht. */
+export function planText(fromName, toName, stops, times, now) {
+  return [(fromName ? 'Von ' + fromName + ' nach ' : 'Fahrt nach ') + toName,
+    ...stops.map((s, i) => (i + 1) + '. ' + s.name + (s.note ? ' (' + s.note + ')' : '') + ', ' + whenText(times[i], now)),
+    'Ankunft ' + whenText(times.at(-1), now)].join('\n');
+}
+
 /** Ganze Strecke mit allen Stopps in Google Maps; ohne from startet sie am Standort. */
 export function googleRoute(from, to, stops) {
   const at = p => p.lat + ',' + p.lng;

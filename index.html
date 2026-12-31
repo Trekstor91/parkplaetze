@@ -27,6 +27,7 @@
 <section class="map-area" aria-label="Übersichtskarte">
   <div id="map"></div>
   <span class="map-count" id="mapCount">Lade Orte …</span>
+  <span class="map-count map-offline" id="offline" role="status" hidden></span>
   <select id="mapView" class="map-view" aria-label="Karte zeigt"></select>
 </section>
 
@@ -40,6 +41,10 @@
     <button type="button" class="button" id="planSwap" aria-label="Start und Ziel tauschen"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 20V5M4 9l4-4 4 4M16 4v15M12 15l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <label>Nach <select id="planTo"></select></label>
     <label class="wide">Pausen <select id="planStrategy"></select></label>
+    <div class="wide pair">
+      <label>Abfahrt <select id="planStart"></select></label>
+      <label>Pausenlänge <select id="planPause"></select></label>
+    </div>
   </form>
   <div class="chips" id="categories" role="group" aria-label="Kategorie"></div>
 
@@ -59,6 +64,7 @@
       <div class="others" id="planFavoritesList"></div>
     </section>
     <a class="button" id="planGoogle" target="_blank" rel="noopener" hidden>Ganze Strecke in Google Maps</a>
+    <button type="button" class="button" id="planShare" hidden>Plan teilen</button>
     <p class="board-source" id="source" hidden>Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS,
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a><span id="fuelSource" hidden>. Spritpreise ohne Gewähr:
       <a href="https://www.tankerkoenig.de" target="_blank" rel="noopener">Tankerkönig</a> (MTS-K, CC BY 4.0)</span></p>
@@ -99,6 +105,7 @@
     <div class="dialog-foot">
       <p class="message" id="placeMessage" role="alert"></p>
       <button type="submit" class="button signal" id="placeSave">Ort speichern</button>
+      <button type="button" class="button danger" id="placeDelete" hidden>Ort löschen</button>
     </div>
   </form>
 </dialog>
@@ -111,6 +118,7 @@
     <p class="message" id="loginMessage" role="alert"></p>
     <button type="submit" class="button signal">Anmelden</button>
     <p class="hint">Dieses Handy bleibt dauerhaft angemeldet.</p>
+    <p>PIN vergessen? Bitte eine andere Person, dir in ihren Einstellungen einen Link für eine neue PIN zu schicken.</p>
   </form>
 </dialog>
 
@@ -124,6 +132,7 @@
     <label>Anzahl der Stopps <select id="settingCount"><option>3</option><option>5</option><option>10</option></select></label>
     <label>Darstellung <select id="settingTheme"><option value="auto">Wie das Handy</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></label>
     <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung, ohne Rastplätze auf der Gegenfahrbahn</label>
+    <label class="check"><input type="checkbox" id="settingShare"> Andere sehen meine Favoriten und Kommentare</label>
     <p class="message" id="settingsMessage" role="alert"></p>
   </form>
   <form id="fuelForm" class="member" hidden>
@@ -138,6 +147,14 @@
     <p class="hint">Der Link gilt 7 Tage und für eine Person. Sie wählt Benutzername und PIN selbst.</p>
     <button type="button" class="button" id="inviteButton">Einladung teilen</button>
     <label id="inviteBox" hidden>Einladungslink <input id="inviteLink" type="text" readonly></label>
+    <div id="resetArea" class="member-part">
+      <h3>Jemand hat die PIN vergessen?</h3>
+      <p class="hint">Der Link gilt einen Tag und nur einmal. Schick ihn nur der Person selbst: Wer ihn öffnet, bekommt ihr Konto.</p>
+      <label>Person <select id="resetPerson"></select></label>
+      <button type="button" class="button" id="resetButton">Link für neue PIN teilen</button>
+      <label id="resetBox" hidden>Link für neue PIN <input id="resetLink" type="text" readonly></label>
+      <p class="message" id="resetMessage" role="alert"></p>
+    </div>
     <h3>Handy verloren?</h3>
     <p class="hint">Meldet dich überall ab, auch hier. Andere Personen bleiben angemeldet.</p>
     <button type="button" class="button" id="logoutAllButton">Auf allen Handys abmelden</button>
@@ -186,6 +203,26 @@
     <label>PIN (4 bis 12 Ziffern) <input id="joinPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
     <p class="message" id="joinMessage" role="alert"></p>
     <button type="submit" class="button signal" id="joinSave">Mitmachen</button>
+  </form>
+</dialog>
+
+<dialog id="resetDialog" aria-labelledby="resetTitle">
+  <form id="resetForm">
+    <div class="dialog-head"><h2 id="resetTitle">Neue PIN festlegen</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <p>Danach bist du hier angemeldet und auf allen anderen Handys abgemeldet.</p>
+    <label>Neue PIN (4 bis 12 Ziffern) <input id="resetNewPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
+    <p class="message" id="resetDialogMessage" role="alert"></p>
+    <button type="submit" class="button signal" id="resetSave">PIN speichern</button>
+  </form>
+</dialog>
+
+<dialog id="noteDialog" aria-labelledby="noteTitle">
+  <form id="noteForm">
+    <div class="dialog-head"><h2 id="noteTitle">Kommentar</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <label><span id="notePlace"></span> <textarea id="noteText" rows="3" maxlength="300" placeholder="z. B. Schöner Spielplatz, saubere Toiletten"></textarea></label>
+    <p class="hint" id="noteHint"></p>
+    <p class="message" id="noteMessage" role="alert"></p>
+    <button type="submit" class="button signal" id="noteSave">Kommentar speichern</button>
   </form>
 </dialog>
 

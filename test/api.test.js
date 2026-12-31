@@ -44,7 +44,7 @@ before(async () => {
   assert.ok(php.includes(fuel));
   await new Promise(r => fuelServer.listen(0, '127.0.0.1', r));
   writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';").replace(fuel, `const FUEL_API = 'http://127.0.0.1:${fuelServer.address().port}/';`));
-  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema', 'fuel', 'stations', 'favorites'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
+  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema', 'fuel', 'stations', 'favorites', 'resets'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
   server = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', dir], { stdio: 'ignore', env: { ...process.env, PHP_CLI_SERVER_WORKERS: '4' }, detached: true });
   for (let i = 0; i < 50; i++) { try { await fetch(url); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('PHP-Server startet nicht');
@@ -81,7 +81,7 @@ test('Grundbestand liegt unverändert in der Datenbank', async () => {
 test('schreiben nur nach Anmeldung', async () => {
   const anonymous = { Cookie: '' };
   assert.deepEqual(await fetch(url).then(r => r.json()), { user: null, settings: null }); // keine Orte ohne Anmeldung
-  for (const action of ['save', 'settings', 'invite', 'pin', 'favorite', 'fuel', 'fuel-near', 'fuel-key']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
+  for (const action of ['save', 'settings', 'invite', 'pin', 'favorite', 'delete', 'reset-link', 'reset-cancel', 'fuel', 'fuel-near', 'fuel-key']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
   const forged = { Cookie: 'haltefinder=' + Buffer.from('änna').toString('hex') + '.99999999999.' + 'a'.repeat(64) };
   assert.equal((await post({ action: 'save', row: id(1), place }, forged)).status, 401);
   assert.equal((await login('Änna', '9999')).status, 403);
@@ -101,7 +101,7 @@ test('jeder kann einladen; ein Link gilt für genau eine Person', async () => {
 });
 
 test('Einstellungen gehören zur Person', async () => {
-  const settings = { categories: ['Schnellrestaurants', 'Tank&Rast'], navigation: 'waze', theme: 'dark', count: 10, ahead: false, fuel: 'diesel' };
+  const settings = { categories: ['Schnellrestaurants', 'Tank&Rast'], navigation: 'waze', theme: 'dark', count: 10, ahead: false, share: true, fuel: 'diesel' };
   const r = await post({ action: 'settings', settings });
   assert.deepEqual(r.data.settings, { ...settings, categories: ['Tank&Rast', 'Schnellrestaurants'] });
   assert.deepEqual((await get()).settings, r.data.settings);
@@ -126,7 +126,7 @@ test('Favoriten gehören zur Person und überstehen Wiederholungen', async () =>
   assert.deepEqual((await get()).favorites, []);
   await mark(id(1), true);
   await mark('3', true);
-  assert.deepEqual((await mark('3', true)).data, { favorites: ['3', id(1)] });
+  assert.deepEqual((await mark('3', true)).data, { notes: {}, shared: [], favorites: ['3', id(1)] });
   assert.equal((await mark('9999', true)).status, 404);
   assert.equal((await mark(null, true)).status, 404);
   assert.deepEqual((await get()).favorites, ['3', id(1)]);
@@ -135,6 +135,59 @@ test('Favoriten gehören zur Person und überstehen Wiederholungen', async () =>
   assert.deepEqual((await mark('3', false)).data.favorites, [id(1)]);
   await mark(id(1), false);
   assert.deepEqual((await get()).favorites, []);
+});
+
+test('Favoriten anderer mit Kommentar; wer nicht teilen will, bleibt unsichtbar', async () => {
+  const dora = { Cookie: (await login('Dora', '4711')).cookie.split(';')[0] };
+  const theirs = async () => (await get()).shared;
+  assert.deepEqual(await theirs(), [{ row: '6', user: 'Dora', note: '' }]);
+  const r = await post({ action: 'favorite', row: '6', on: true, note: ' Toller <b>Spielplatz ' + 'x'.repeat(400) }, dora);
+  assert.equal(r.data.notes['6'].length, 300);
+  await post({ action: 'favorite', row: '6', on: true, note: 'Spielplatz' }, dora);
+  assert.deepEqual((await post({ action: 'favorite', row: '6', on: true }, dora)).data.notes, { 6: 'Spielplatz' }); // ohne note bleibt er
+  assert.deepEqual(await theirs(), [{ row: '6', user: 'Dora', note: 'Spielplatz' }]);
+  await post({ action: 'settings', settings: { categories: ['Tank&Rast'], share: false } }, dora);
+  assert.deepEqual(await theirs(), []);
+  await post({ action: 'settings', settings: { categories: ['Tank&Rast'] } }, dora);
+  await post({ action: 'favorite', row: '6', on: false }, dora);
+  assert.deepEqual(await theirs(), []);
+});
+
+test('löschen: für alle weg, samt Favoriten, und kommt nicht zurück', async () => {
+  const row = id(77);
+  await post({ action: 'save', row, place });
+  await post({ action: 'favorite', row, on: true });
+  assert.deepEqual((await post({ action: 'delete', row })).data, { deleted: row });
+  const after = await get();
+  assert.ok(!after.stops.some(s => s.row === row) && !after.favorites.includes(row));
+  assert.equal((await post({ action: 'delete', row })).status, 404);
+  assert.equal((await post({ action: 'delete', row: ['1'] })).status, 404);
+});
+
+test('PIN vergessen: Link gilt einmal, die Person sieht ihn und kann ablehnen', async () => {
+  const { people } = await get();
+  assert.ok(people.includes('Dora') && !people.includes('Änna'));
+  const old = (await login('Dora', '4711')).cookie.split(';')[0], dora = () => fetch(url, { headers: { Cookie: old } }).then(r => r.json());
+  const link = async () => (await post({ action: 'reset-link', user: 'dora' })).data.token;
+  const reset = (token, pin) => post({ action: 'reset', token, pin }, { Cookie: '' });
+  assert.equal((await post({ action: 'reset-link', user: 'Änna' })).status, 422);
+  assert.equal((await post({ action: 'reset-link', user: 'Niemand' })).status, 404);
+  assert.equal((await reset('', '1234')).status, 410);
+  const refused = await link();
+  assert.equal((await dora()).reset.by, 'Änna');
+  assert.deepEqual((await post({ action: 'reset-cancel' }, { Cookie: old })).data, { reset: null });
+  assert.equal((await reset(refused, '1234')).status, 410);
+  const first = await link(), token = await link();
+  assert.equal((await reset(first, '1234')).status, 410); // der neuere ersetzt den älteren
+  assert.equal((await reset(token, '12')).status, 422); // verbraucht den Link nicht
+  const both = await Promise.all([reset(token, '4711'), reset(token, '4711')]);
+  assert.deepEqual(both.map(r => r.status).sort(), [200, 410]);
+  assert.equal(both.find(r => r.status === 200).data.user, 'Dora');
+  assert.equal((await dora()).user, null); // alte Anmeldungen gelten nicht mehr
+  assert.equal((await login('Dora', '4711')).status, 200);
+  const late = await link();
+  sql(`$db->exec('UPDATE haltefinder_resets SET expires = 1');`);
+  assert.equal((await reset(late, '1234')).status, 410);
 });
 
 test('gleichzeitiges Speichern verliert nichts', async () => {
@@ -192,9 +245,9 @@ test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async (
   sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '197'");`);
 });
 
-test('Update von Version 5 bis 11: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
+test('Update von Version 5 bis 12: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
   const before = (await get()).stops;
-  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614], [10, 645], [11, 645]]) {
+  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614], [10, 645], [11, 645], [12, 645]]) {
     sql(`$db->exec('UPDATE haltefinder_schema SET version = ${version}'); $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN ${first} AND 9999 AND id NOT LIKE "neu%"');`);
     assert.equal((await get()).stops.length, before.length);
   }
@@ -202,7 +255,7 @@ test('Update von Version 5 bis 11: neue Strecken kommen dazu, eigene Orte bleibe
 
 test('Einstellungen von vor den Spritpreisen gelten weiter, mit Super E5', async () => {
   sql(`$db->exec("UPDATE haltefinder_users SET settings = '{\\"categories\\":[\\"Tank&Rast\\"],\\"count\\":3}' WHERE id = 'änna'");`);
-  assert.deepEqual((await get()).settings, { categories: ['Tank&Rast'], count: 3, fuel: 'e5' });
+  assert.deepEqual((await get()).settings, { categories: ['Tank&Rast'], count: 3, fuel: 'e5', share: true });
 });
 
 test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Schlüssel bleibt geheim', async () => {
