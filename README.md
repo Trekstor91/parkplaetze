@@ -72,10 +72,20 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 3. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
    Unter allen Kombinationen gewinnt die mit gleichmäßigen Etappen, guter Ausstattung (`PENALTY`) und wenig Umweg.
 
+## Spritpreise
+
+Preise für Tank&Rast und „Günstig tanken in der Nähe“ kommen von [Tankerkönig](https://creativecommons.tankerkoenig.de/) (Daten der MTS-K, CC BY 4.0, nur Deutschland).
+
+- Eine angemeldete Person beantragt den kostenlosen Schlüssel unter <https://onboarding.tankerkoenig.de/> und trägt ihn in den Einstellungen der App ein.
+  Er steht nur in der Datenbank. **Nie ins Repository schreiben**, das verbieten die Nutzungsbedingungen.
+- Erlaubt ist eine Anfrage pro Minute (`FUEL_PAUSE`), und nur, wenn jemand sucht oder plant. Preise gelten 5 Minuten für alle Personen (`FUEL_FRESH`).
+- Die passende Tankstelle findet `matchStation()` über Lage, Himmelsrichtung und Name; die Zuordnung wird nach 30 Tagen erneuert.
+- Tankerkönig erhält vom Server den auf etwa 1 km gerundeten Standort oder die Koordinaten des Ortes, keine Angaben zur Person.
+
 ## Daten
 
 - Orte sehen, suchen, hinzufügen und ändern geht nur mit Anmeldung. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
-- Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
+- Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung, Kraftstoff) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
 - Bei jeder Suche und bei einer Planung ab „Mein Standort“ geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
 

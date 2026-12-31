@@ -1,6 +1,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,15 @@ const first = { name: 'Änna', pin: '0123' };
 const seed = JSON.parse(readFileSync(join(root, 'data/stops.json')));
 let dir, server, cookie = '';
 
+// Nachgestellter Tankerkönig: merkt sich die Anfragen, antwortet mit fuelAnswer
+const fuelCalls = [];
+let fuelAnswer = () => ({ ok: false, message: 'nicht vorbereitet' });
+const fuelServer = createServer((q, r) => {
+  const u = new URL(q.url, 'http://x'), call = { method: u.pathname.slice(1), ...Object.fromEntries(u.searchParams) };
+  fuelCalls.push(call);
+  r.end(JSON.stringify(fuelAnswer(call)));
+});
+
 async function post(body, headers = {}) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, ...headers }, body: JSON.stringify(body) });
   return { status: r.status, data: await r.json(), cookie: r.headers.get('set-cookie') };
@@ -30,13 +40,16 @@ before(async () => {
   cpSync(join(root, 'data'), join(dir, 'data'), { recursive: true });
   const php = readFileSync(join(root, 'api.php'), 'utf8'), host = "const SETUP_HOST = 'localhost';";
   assert.ok(php.includes(host));
-  writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';"));
-  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
+  const fuel = "const FUEL_API = 'https://creativecommons.tankerkoenig.de/json/';";
+  assert.ok(php.includes(fuel));
+  await new Promise(r => fuelServer.listen(0, '127.0.0.1', r));
+  writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';").replace(fuel, `const FUEL_API = 'http://127.0.0.1:${fuelServer.address().port}/';`));
+  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema', 'fuel', 'stations'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
   server = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', dir], { stdio: 'ignore', env: { ...process.env, PHP_CLI_SERVER_WORKERS: '4' }, detached: true });
   for (let i = 0; i < 50; i++) { try { await fetch(url); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('PHP-Server startet nicht');
 });
-after(() => { process.kill(-server.pid); rmSync(dir, { recursive: true, force: true }); });
+after(() => { process.kill(-server.pid); fuelServer.close(); fuelServer.closeAllConnections(); rmSync(dir, { recursive: true, force: true }); });
 
 test('vor der Einrichtung geht nur die Einrichtung', async () => {
   assert.deepEqual(await get(), { setup: true });
@@ -68,7 +81,7 @@ test('Grundbestand liegt unverändert in der Datenbank', async () => {
 test('schreiben nur nach Anmeldung', async () => {
   const anonymous = { Cookie: '' };
   assert.deepEqual(await fetch(url).then(r => r.json()), { user: null, settings: null }); // keine Orte ohne Anmeldung
-  for (const action of ['save', 'settings', 'invite', 'pin']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
+  for (const action of ['save', 'settings', 'invite', 'pin', 'fuel', 'fuel-near', 'fuel-key']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
   const forged = { Cookie: 'haltefinder=' + Buffer.from('änna').toString('hex') + '.99999999999.' + 'a'.repeat(64) };
   assert.equal((await post({ action: 'save', row: id(1), place }, forged)).status, 401);
   assert.equal((await login('Änna', '9999')).status, 403);
@@ -88,7 +101,7 @@ test('jeder kann einladen; ein Link gilt für genau eine Person', async () => {
 });
 
 test('Einstellungen gehören zur Person', async () => {
-  const settings = { categories: ['Schnellrestaurants', 'Tank&Rast'], navigation: 'waze', theme: 'dark', count: 10, ahead: false };
+  const settings = { categories: ['Schnellrestaurants', 'Tank&Rast'], navigation: 'waze', theme: 'dark', count: 10, ahead: false, fuel: 'diesel' };
   const r = await post({ action: 'settings', settings });
   assert.deepEqual(r.data.settings, { ...settings, categories: ['Tank&Rast', 'Schnellrestaurants'] });
   assert.deepEqual((await get()).settings, r.data.settings);
@@ -163,12 +176,86 @@ test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async (
   sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '197'");`);
 });
 
-test('Update von Version 5, 6, 8 und 9: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
+test('Update von Version 5, 6, 8, 9 und 10: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
   const before = (await get()).stops;
-  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614]]) {
+  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614], [10, 645]]) {
     sql(`$db->exec('UPDATE haltefinder_schema SET version = ${version}'); $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN ${first} AND 9999 AND id NOT LIKE "neu%"');`);
     assert.equal((await get()).stops.length, before.length);
   }
+});
+
+test('Einstellungen von vor den Spritpreisen gelten weiter, mit Super E5', async () => {
+  sql(`$db->exec("UPDATE haltefinder_users SET settings = '{\\"categories\\":[\\"Tank&Rast\\"],\\"count\\":3}' WHERE id = 'änna'");`);
+  assert.deepEqual((await get()).settings, { categories: ['Tank&Rast'], count: 3, fuel: 'e5' });
+});
+
+test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Schlüssel bleibt geheim', async () => {
+  const key = 'abcdef01-2345-6789-abcd-ef0123456789', station = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+  const later = seconds => sql(`$db->exec("UPDATE haltefinder_fuel SET at = at - ${seconds} WHERE id <> 'key'");`);
+  const save = (n, name, lat, oneSided) => post({ action: 'save', row: id(n), place: { ...place, name, lat, lng: 9, oneSided } });
+  const at = (n, name, lat, more = {}) => ({ id: station(n), name, brand: 'ARAL', street: 'BAB A7', houseNumber: '', place: 'X', lat, lng: 9, e5: 1.859, e10: 1.799, diesel: 1.709, isOpen: true, ...more });
+  await save(501, 'Muster Ost', 50.0, true);
+  await save(502, 'Leere Rast', 50.05, true);
+  await save(503, 'Weit weg', 45, true);
+  const ask = rows => post({ action: 'fuel', rows });
+  assert.deepEqual((await ask([id(501)])).data, { prices: {}, wait: 0 }); // ohne Schlüssel
+  assert.equal((await post({ action: 'fuel-near', lat: 50, lng: 9 })).status, 409);
+  assert.equal((await post({ action: 'fuel-key', key: 'quatsch' })).status, 422);
+  assert.equal(fuelCalls.length, 0);
+  fuelAnswer = () => ({ ok: false, message: 'Key existiert nicht oder ist deaktiviert' });
+  assert.match((await post({ action: 'fuel-key', key })).data.error, /Key existiert nicht/);
+  assert.equal((await get()).fuel, false);
+  assert.equal((await post({ action: 'fuel-key', key })).status, 429);
+  later(61);
+  fuelAnswer = () => ({ ok: true, stations: [] });
+  assert.deepEqual((await post({ action: 'fuel-key', key })).data, { fuel: true });
+  const state = await get();
+  assert.equal(state.fuel, true);
+  assert.ok(!JSON.stringify(state).includes(key));
+
+  fuelCalls.length = 0;
+  const waiting = (await ask([id(501)])).data;
+  assert.deepEqual(waiting.prices, {});
+  assert.ok(waiting.wait > 50 && waiting.wait <= 60, String(waiting.wait));
+  assert.equal(fuelCalls.length, 0);
+  later(61);
+  // „Muster West“ liegt am Ort, gehört aber zur Gegenseite; „Muster Ost“ ist mit falschen Koordinaten gemeldet
+  fuelAnswer = () => ({ ok: true, stations: [at(1, 'Muster West', 50.0, { e5: 9 }), at(2, 'Muster Ost', 50.01, { diesel: false }), { id: 'kaputt' }] });
+  const both = await Promise.all([1, 2, 3, 4].map(() => ask([id(501), id(502), '1'])));
+  assert.equal(fuelCalls.length, 1); // gleichzeitig, trotzdem eine Anfrage
+  assert.equal(fuelCalls[0].method, 'list.php');
+  assert.ok(both.every(r => r.status === 200));
+  const { prices, wait } = (await ask([id(501), id(502)])).data;
+  assert.equal(wait, 0);
+  assert.equal(prices[id(502)], null);
+  assert.ok(Math.abs(prices[id(501)].at - Date.now() / 1000) < 30);
+  assert.deepEqual({ ...prices[id(501)], at: 0 }, { open: true, e5: 1.859, e10: 1.799, diesel: null, station: 'ARAL, Muster Ost', at: 0 });
+  assert.equal(fuelCalls.length, 1);
+
+  later(301); // Preis veraltet, Tankstelle bekannt
+  fuelAnswer = () => ({ ok: true, prices: { [station(2)]: { status: 'closed' } } });
+  assert.deepEqual((await ask([id(501), id(502)])).data.prices[id(501)].open, false);
+  assert.deepEqual([fuelCalls.at(-1).method, fuelCalls.at(-1).ids], ['prices.php', station(2)]);
+  later(301);
+  fuelAnswer = () => ({ ok: false, message: 'überlastet' });
+  const failed = await ask([id(501)]);
+  assert.equal(failed.status, 200);
+  assert.match(failed.data.error, /überlastet/);
+  assert.equal(failed.data.wait, 0);
+
+  later(61);
+  fuelAnswer = () => ({ ok: true, stations: [at(2, 'Muster Ost', 50.001)] });
+  const near = (await post({ action: 'fuel-near', lat: 50.001234, lng: 9.001234 })).data;
+  assert.equal(near.stations.length, 1);
+  assert.equal(near.stations[0].diesel, 1.709);
+  assert.deepEqual([fuelCalls.at(-1).lat, fuelCalls.at(-1).lng, fuelCalls.at(-1).rad], ['50', '9', '25']); // Standort gerundet
+  const count = fuelCalls.length;
+  assert.equal((await post({ action: 'fuel-near', lat: 50.002, lng: 9.002 })).data.stations.length, 1); // aus dem Zwischenspeicher
+  assert.equal((await post({ action: 'fuel-near', lat: 52, lng: 9 })).data.stations, null);
+  assert.equal((await post({ action: 'fuel-near', lat: 'x', lng: 9 })).status, 422);
+  assert.equal(fuelCalls.length, count);
+  assert.deepEqual((await post({ action: 'fuel-key', key: '' })).data, { fuel: false });
+  assert.equal((await get()).fuel, false);
 });
 
 test('Anmeldung verlängert sich; überall abmelden trifft nur die eigene Person', async () => {

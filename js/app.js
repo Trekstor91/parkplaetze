@@ -1,4 +1,5 @@
 import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, durationText, findNextStops } from './search.js';
+import { FUELS, clock, difference, euro, nearbyStations, stationName } from './fuel.js';
 import { PLACES, alternatives, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops } from './plan.js';
 
 const $ = id => document.getElementById(id);
@@ -7,7 +8,7 @@ const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_OPTIONS = { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>' };
 const GERMANY = [51.2, 10.4];
 const DEFAULT_LIST = 'Eigene Ergänzungen';
-const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true };
+const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true, fuel: 'e5' };
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
 const SIGN_ZOOM = 9; // ab hier Schilder statt Punkte
 
@@ -28,6 +29,8 @@ let stops = [], snapshot = '', user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
 let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
 let map = null, userMarker = null, markerLayer = null, routeLayer = null;
+let fuelReady = false, fuelRun = 0, near = null; // near: { point, title, reference, stations, at, all }
+const prices = new Map(); // Ort → Preis, null: keine Tankstelle gefunden
 let planning = false, plan = null; // plan: { from, to, routes, index, detours, stops, kept }
 let pickerMap = null, pickerMarker = null, picked = null, editingRow = null, afterLogin = null, toastTimer;
 
@@ -86,7 +89,9 @@ async function loadStops() {
     if (expired && !document.querySelector('dialog[open]')) withLogin(() => {});
     return;
   }
+  fuelReady = Boolean(data.fuel);
   useAccount(data);
+  showFuelButton();
   const next = JSON.stringify(data.stops);
   if (next === snapshot) return;
   const first = !snapshot;
@@ -103,6 +108,10 @@ function signedOut() {
   user = null;
   loadId++;
   searchId = searchId && searchId + 1; // eine laufende Suche zeigt nichts mehr an
+  fuelReady = false;
+  prices.clear();
+  closeNear();
+  showFuelButton();
   stops = [];
   snapshot = '';
   map?.closePopup();
@@ -185,9 +194,10 @@ function renderResults(result) {
     if (s.routeAvailable) head.append(element('span', 'distance', s.distanceText), element('span', 'about', s.category), element('span', 'time', s.durationText));
     else head.append(element('span'), element('span', 'about', s.category), element('span', 'air', s.distanceText + ', Fahrzeit nicht verfügbar'));
     if (s.note) head.append(element('span', 'note', s.note));
-    item.append(head, navLink(s));
+    item.append(head, ...priceSlot(s), navLink(s));
     return item;
   }));
+  loadPrices(result.stops);
 }
 
 const showBoard = () => $('board').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -195,6 +205,7 @@ const showBoard = () => $('board').scrollIntoView({ behavior: matchMedia('(prefe
 /** Leert Tafel, Route und laufende Anfrage. */
 function clearBoard() {
   plan = null;
+  fuelRun++;
   $('results').replaceChildren();
   $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = true;
   $('searchButton').disabled = false;
@@ -224,6 +235,7 @@ function setMode(plans) {
   $('modePlan').setAttribute('aria-pressed', plans);
   $('planner').hidden = !plans;
   $('positionArea').hidden = plans;
+  showFuelButton();
   $('boardTitle').textContent = plans ? 'Geplante Stopps' : 'Nächste Stopps';
   clearBoard();
   fitMap();
@@ -320,6 +332,7 @@ function renderPlan() {
   const leg = (seconds, to) => element('li', 'leg', durationText(seconds) + ' bis ' + to);
   $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(parts[i], 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
     leg(parts[n], plan.toName));
+  loadPrices(plan.stops);
 
   $('planGoogle').hidden = settings.navigation !== 'google';
   $('planGoogle').href = googleRoute(plan.fromName === HERE ? null : plan.from, plan.to, plan.stops);
@@ -332,7 +345,7 @@ function planStop(s, index) {
   if (s.note) head.append(element('span', 'note', s.note));
   if (s.detour === null) head.append(element('span', 'note', 'An der Ausfahrt, Umweg nicht geprüft'));
   else if (s.detour >= 60) head.append(element('span', 'note', 'Umweg ' + durationText(s.detour)));
-  item.append(head, navLink(s));
+  item.append(head, ...priceSlot(s), navLink(s));
   const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy());
   if (others.length) {
     const more = element('details'), list = element('div', 'others');
@@ -374,6 +387,141 @@ function initPlanner() {
   $('planner').addEventListener('change', planChanged);
   $('planner').addEventListener('submit', e => e.preventDefault());
   $('planSwap').addEventListener('click', swapPlan);
+}
+
+// ---------- Spritpreise ----------
+const fuelOn = () => fuelReady && Boolean(settings.fuel);
+const hasFuel = p => p.category === 'Tank&Rast';
+const inSeconds = n => n + (n === 1 ? ' Sekunde' : ' Sekunden');
+const pause = seconds => new Promise(r => setTimeout(r, seconds * 1000));
+
+function showFuelButton() { $('fuelButton').hidden = !fuelOn() || planning; }
+
+/** Platz für den Preis an einem Stopp; leer, wenn es dort nichts zu tanken gibt. */
+function priceSlot(p) {
+  if (!fuelOn() || !hasFuel(p)) return [];
+  const slot = element('div', 'price');
+  slot.dataset.row = p.row;
+  return [slot];
+}
+
+function fillPrices(places, waiting) {
+  for (const slot of $('results').querySelectorAll('.price')) {
+    const place = places.find(p => String(p.row) === slot.dataset.row);
+    if (!place) continue;
+    const data = prices.get(String(place.row)), price = data?.[settings.fuel];
+    const text = element('p');
+    if (data && data.open !== false && Number.isFinite(price)) {
+      text.append(element('strong', '', euro(price)), ' ' + FUELS[settings.fuel]);
+      text.append(element('small', '', data.station + ', Stand ' + clock(data.at) + ' Uhr'));
+    } else {
+      text.append(data === undefined ? waiting : data === null ? 'Für diese Tankstelle gibt es keinen Preis.'
+        : data.open === false ? 'Tankstelle gerade geschlossen.' : 'Kein Preis für ' + FUELS[settings.fuel] + ' gemeldet.');
+    }
+    const button = element('button', '', 'Günstiger in der Nähe');
+    button.type = 'button';
+    button.addEventListener('click', () => openNear(place, place.name, data && data.open !== false ? price : undefined));
+    slot.replaceChildren(text, button);
+  }
+}
+
+/** Holt die Preise der angezeigten Stopps. Tankerkönig erlaubt eine Anfrage je Minute, deshalb höchstens zwei Nachschläge. */
+async function loadPrices(shown) {
+  const run = ++fuelRun, places = shown.filter(hasFuel);
+  $('fuelSource').hidden = !fuelOn() || !places.length;
+  if (!fuelOn() || !places.length) return;
+  $('source').hidden = false;
+  fillPrices(places, 'Preis wird geladen …');
+  for (let round = 0; round < 3; round++) {
+    let answer;
+    try { answer = await api({ action: 'fuel', rows: places.map(p => String(p.row)) }); } catch (e) { answer = { prices: {}, wait: 0, error: e.message }; }
+    if (run !== fuelRun) return;
+    for (const [row, data] of Object.entries(answer.prices)) prices.set(row, data);
+    const again = answer.wait && round < 2;
+    fillPrices(places, again ? 'Preis folgt in etwa ' + inSeconds(answer.wait) + '.' : answer.error || 'Preis gerade nicht verfügbar.');
+    if (!again) return;
+    await pause(answer.wait + 1);
+    if (run !== fuelRun) return;
+  }
+}
+
+function closeNear() {
+  near = null;
+  if ($('fuelDialog').open) $('fuelDialog').close();
+}
+
+async function openNear(point, title, reference) {
+  const own = near = { point: { lat: point.lat, lng: point.lng }, reference, stations: null, all: false };
+  $('fuelTitle').textContent = 'Günstig tanken';
+  $('fuelList').replaceChildren();
+  $('fuelMore').hidden = true;
+  $('fuelStatus').textContent = 'Preise werden geladen …';
+  own.title = title;
+  if (!$('fuelDialog').open) $('fuelDialog').showModal();
+  $('fuelDialog').scrollTop = 0;
+  try {
+    for (let round = 0; round < 3; round++) {
+      const answer = await api({ action: 'fuel-near', ...own.point });
+      if (near !== own) return;
+      if (answer.stations) { Object.assign(own, answer); drawNear(); return; }
+      for (let left = answer.wait + 1; left > 0; left--) {
+        $('fuelStatus').textContent = 'Preise kommen in ' + inSeconds(left) + '. Tankerkönig erlaubt eine Abfrage pro Minute.';
+        await pause(1);
+        if (near !== own) return;
+      }
+    }
+    $('fuelStatus').textContent = 'Gerade sind keine Preise abrufbar. Bitte später noch einmal versuchen.';
+  } catch (e) {
+    if (near === own) $('fuelStatus').textContent = e.message;
+  }
+}
+
+function drawNear() {
+  if (!near?.stations) return;
+  const list = nearbyStations(near.stations, near.point, settings.fuel, Number($('fuelRadius').value)), shown = near.all ? list : list.slice(0, 15);
+  $('fuelStatus').textContent = (list.length ? FUELS[settings.fuel] + ' rund um ' : 'Keine Tankstelle rund um ') + near.title + ', Stand ' + clock(near.at) + ' Uhr.'
+    + (list.length && Number.isFinite(near.reference) ? ' Dort kostet der Liter ' + euro(near.reference) + '.' : '');
+  $('fuelList').replaceChildren(...shown.map(s => {
+    const item = element('li'), head = element('div', 'station');
+    const compare = difference(s.price, near.reference);
+    head.append(element('strong', '', s.price === null ? (s.open ? 'Kein Preis' : 'Geschlossen') : euro(s.price)), element('span', '', stationName(s)),
+      element('small', '', [compare, s.km.toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' km', [s.street, s.place].filter(Boolean).join(', ')].filter(Boolean).join(', ')));
+    item.append(head, navLink(s));
+    return item;
+  }));
+  $('fuelMore').hidden = shown.length === list.length;
+  $('fuelMore').textContent = 'Alle ' + list.length + ' Tankstellen zeigen';
+}
+
+async function saveFuelKey(event) {
+  event.preventDefault();
+  $('fuelMessage').textContent = '';
+  if (!$('fuelKey').value.trim() && !(fuelReady && confirm('Schlüssel entfernen? Dann zeigt die App keine Preise mehr.'))) return;
+  $('fuelSave').disabled = true;
+  try {
+    fuelReady = (await api({ action: 'fuel-key', key: $('fuelKey').value })).fuel;
+    $('fuelKey').value = '';
+    toast(fuelReady ? 'Schlüssel gespeichert' : 'Schlüssel entfernt');
+    fillSettings();
+    showFuelButton();
+  } catch (e) {
+    $('fuelMessage').textContent = e.message;
+  } finally {
+    $('fuelSave').disabled = false;
+  }
+}
+
+function initFuel() {
+  $('settingFuel').replaceChildren(...Object.entries(FUELS).map(([key, name]) => new Option(name, key)), new Option('Keine Preise anzeigen', ''));
+  $('fuelForm').addEventListener('submit', saveFuelKey);
+  $('fuelButton').addEventListener('click', () => {
+    if (current) openNear(current, 'deinen Standort');
+    else { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); }
+  });
+  $('fuelRadius').addEventListener('change', drawNear);
+  $('fuelMore').addEventListener('click', () => { near.all = true; drawNear(); });
+  $('fuelNearForm').addEventListener('submit', e => e.preventDefault());
+  $('fuelDialog').addEventListener('close', () => { near = null; });
 }
 
 // ---------- Kategorien ----------
@@ -560,6 +708,7 @@ function applySettings(next) {
   if (!settings.categories.includes(category)) category = 'Alle';
   applyTheme();
   drawCategories();
+  showFuelButton();
   if (plan) choosePlan();
   else drawMarkers();
 }
@@ -589,10 +738,13 @@ function fillSettings() {
   $('accountButton').textContent = user ? 'Abmelden' : 'Anmelden';
   document.querySelectorAll('#settingsCategories input').forEach(i => { i.checked = settings.categories.includes(i.value); });
   $('settingNavigation').value = settings.navigation;
+  $('settingFuel').value = settings.fuel;
   $('settingCount').value = settings.count;
   $('settingTheme').value = settings.theme;
   $('settingAhead').checked = settings.ahead;
-  $('pinForm').hidden = !user;
+  $('pinForm').hidden = $('fuelForm').hidden = !user;
+  $('fuelKeyText').textContent = fuelReady ? 'Ein Schlüssel ist eingetragen und gilt für alle Personen. Hier kannst du ihn ersetzen.'
+    : 'Dafür braucht die App einen kostenlosen Schlüssel von onboarding.tankerkoenig.de. Er gilt für alle Personen und bleibt auf dem Server.';
 }
 
 async function shareInvite() {
@@ -637,7 +789,7 @@ async function changePin(event) {
 }
 
 function openSettings() {
-  $('settingsMessage').textContent = $('memberMessage').textContent = $('newPin').value = '';
+  $('settingsMessage').textContent = $('memberMessage').textContent = $('newPin').value = $('fuelMessage').textContent = $('fuelKey').value = '';
   $('inviteBox').hidden = true;
   fillSettings();
   $('settingsDialog').showModal();
@@ -653,7 +805,7 @@ function changeSettings() {
   }
   $('settingsMessage').textContent = '';
   applySettings({ categories, navigation: $('settingNavigation').value, count: Number($('settingCount').value),
-    theme: $('settingTheme').value, ahead: $('settingAhead').checked });
+    theme: $('settingTheme').value, ahead: $('settingAhead').checked, fuel: $('settingFuel').value });
   storeSettings();
 }
 
@@ -777,6 +929,7 @@ async function savePlace(event) {
 async function start() {
   initSettings();
   initPlanner();
+  initFuel();
   drawCategories();
   $('placeCategory').replaceChildren(new Option('Kategorie auswählen …', ''), ...CATEGORIES.map(v => new Option(v, v)));
   initMap();

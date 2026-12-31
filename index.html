@@ -49,8 +49,11 @@
     <ol id="results"></ol>
     <a class="button" id="planGoogle" target="_blank" rel="noopener" hidden>Ganze Strecke in Google Maps</a>
     <p class="board-source" id="source" hidden>Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS,
-      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a></p>
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a><span id="fuelSource" hidden>. Spritpreise ohne Gewähr:
+      <a href="https://www.tankerkoenig.de" target="_blank" rel="noopener">Tankerkönig</a> (MTS-K, CC BY 4.0)</span></p>
   </section>
+
+  <button type="button" class="button wide-button" id="fuelButton" hidden>Günstig tanken in der Nähe</button>
 
   <section class="position" id="positionArea" aria-labelledby="positionTitle">
     <div>
@@ -106,10 +109,18 @@
     <div class="account"><p id="accountText"></p><button type="button" class="button" id="accountButton"></button></div>
     <fieldset id="settingsCategories"><legend>Meine Kategorien</legend></fieldset>
     <label>Navigieren mit <select id="settingNavigation"></select></label>
+    <label>Kraftstoff <select id="settingFuel"></select></label>
     <label>Anzahl der Stopps <select id="settingCount"><option>3</option><option>5</option><option>10</option></select></label>
     <label>Darstellung <select id="settingTheme"><option value="auto">Wie das Handy</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></label>
     <label class="check"><input type="checkbox" id="settingAhead"> Nur Stopps in Fahrtrichtung, ohne Rastplätze auf der Gegenfahrbahn</label>
     <p class="message" id="settingsMessage" role="alert"></p>
+  </form>
+  <form id="fuelForm" class="member" hidden>
+    <h3>Spritpreise</h3>
+    <p class="hint" id="fuelKeyText"></p>
+    <label>Schlüssel von Tankerkönig <input id="fuelKey" type="text" maxlength="60" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+    <p class="message" id="fuelMessage" role="alert"></p>
+    <button type="submit" class="button" id="fuelSave">Schlüssel speichern</button>
   </form>
   <form id="pinForm" class="member" hidden>
     <h3>Person einladen</h3>
@@ -123,6 +134,17 @@
     <label>Neue PIN (4 bis 12 Ziffern) <input id="newPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" autocomplete="new-password" required></label>
     <p class="message" id="memberMessage" role="alert"></p>
     <button type="submit" class="button" id="pinSave">PIN ändern</button>
+  </form>
+</dialog>
+
+<dialog id="fuelDialog" aria-labelledby="fuelTitle">
+  <form id="fuelNearForm">
+    <div class="dialog-head"><h2 id="fuelTitle">Günstig tanken</h2><button type="button" class="button" data-close>Schließen</button></div>
+    <p id="fuelStatus" role="status"></p>
+    <label>Umkreis <select id="fuelRadius"><option value="5">5 km</option><option value="10" selected>10 km</option><option value="25">25 km</option></select></label>
+    <ol id="fuelList"></ol>
+    <button type="button" class="button" id="fuelMore" hidden></button>
+    <p class="fuel-source">Preise ohne Gewähr: <a href="https://www.tankerkoenig.de" target="_blank" rel="noopener">Tankerkönig</a> (MTS-K, CC BY 4.0). Entfernung als Luftlinie, der Weg von der Autobahn kann länger sein.</p>
   </form>
 </dialog>
 
