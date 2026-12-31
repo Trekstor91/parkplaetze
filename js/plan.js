@@ -24,7 +24,7 @@ const TABLE_PLACES = 98; // mit Start und Ziel 100 Punkte je Anfrage
 // Nachteil einer Kategorie in Minuten: So viel schlechter darf ein Ort mit besserer Ausstattung liegen.
 const PENALTY = { 'Tank&Rast': 0, 'Raststätte mit WC': 2, 'Schnellrestaurants': 6, 'Parkplatz mit WC': 8, 'WC / Wickeln': 8,
   'Baby / Wickelstation': 8, 'Bäckerei & Sonstige Läden': 12, 'Parkplatz ohne WC': 40 };
-const FAVORITE_BONUS = 25; // Vorteil eines Favoriten in denselben Minuten
+const FAVORITE_BONUS = 60; // Vorteil eines Favoriten in denselben Minuten
 
 /** Routen vom Start zum Ziel, die schnellste zuerst: { meters, seconds, roads, points, times }. */
 export async function fetchRoutePlans(from, to, heading, fetchFn = fetch) {
@@ -167,15 +167,22 @@ export function planStops(places, total, strategy) {
   return { stops: planStops(places, total, { count: least }).stops, kept: false };
 }
 
-/** Bis zu drei andere Orte für den Stopp an Stelle index, die besten zuerst. */
-export function alternatives(places, stops, index, total, strategy) {
+/**
+ * Andere Orte für den Stopp an Stelle index: zuerst bis zu fünf Favoriten zwischen den Nachbarstopps, die nächsten zuerst,
+ * auch wenn eine Etappe dadurch länger wird; danach die drei besten übrigen in der Nähe.
+ */
+export function alternatives(places, stops, index, total, strategy, favorites = []) {
   const before = stops[index - 1] || { at: 0, detour: 0 }, after = stops[index + 1] || { at: total, detour: 0 }, now = stops[index];
+  const inside = p => p.row !== now.row && p.at > before.at && p.at < after.at;
+  const first = favorites.filter(inside).sort((a, b) => Math.abs(a.at - now.at) - Math.abs(b.at - now.at)).slice(0, 5);
+  const shown = new Set(first.map(p => p.row));
   const limit = strategy.every ? Math.max(strategy.every, between(before, now), between(now, after)) : Infinity;
-  return places
-    .filter(p => p.row !== now.row && p.at > before.at && p.at < after.at && Math.abs(p.at - now.at) <= 1500
+  const others = places
+    .filter(p => inside(p) && !shown.has(p.row) && Math.abs(p.at - now.at) <= 1500
       && between(before, p) <= limit && between(p, after) <= limit)
     .map(p => ({ p, cost: placeCost(p) + legCost(p.at, now.at) }))
     .sort((a, b) => a.cost - b.cost).slice(0, 3).map(x => x.p);
+  return [...first, ...others];
 }
 
 /** Ganze Strecke mit allen Stopps in Google Maps; ohne from startet sie am Standort. */

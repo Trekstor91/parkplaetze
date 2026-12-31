@@ -133,6 +133,7 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .other { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--sign-deep); color: #fff; font: inherit; font-weight: 700; line-height: 1.25; text-align: left; cursor: pointer; }
 .stop .other .pict { width: 34px; height: 34px; }
 .stop .other .pict svg { width: 25px; height: 25px; }
+.stop .other .gold { margin-left: auto; background: #ffcc00; color: #17232c; }
 .other small { display: block; font-weight: 400; }
 .routes { display: grid; gap: 8px; margin-top: 14px; }
 .routes button { min-height: 56px; padding: 8px 14px; border: 2px solid #ffffff80; border-radius: 8px; background: none; color: #fff; font: inherit; font-weight: 700; line-height: 1.3; text-align: left; cursor: pointer; }

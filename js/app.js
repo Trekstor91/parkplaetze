@@ -10,7 +10,8 @@ const GERMANY = [51.2, 10.4];
 const DEFAULT_LIST = 'Eigene Ergänzungen';
 const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true, fuel: 'e5' };
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
-const SIGN_ZOOM = 9; // ab hier Schilder statt Punkte
+const SINGLE_ZOOM = 8; // ab hier steht jeder Ort einzeln, als Punkt
+const SIGN_ZOOM = 10; // ab hier als Schild
 
 const line = d => `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
 const letters = (t, size) => `<text x="12" y="${12 + size * 0.36}" text-anchor="middle" font-size="${size}" font-weight="800" fill="currentColor" font-family="Overpass,sans-serif">${t}</text>`;
@@ -409,27 +410,33 @@ function planStop(s, index) {
     row.append(' ', button);
     item.append(row);
   }
-  const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy());
-  if (others.length) {
-    const more = element('details'), list = element('div', 'others');
-    list.append(...others.map(p => {
-      const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60);
-      button.type = 'button';
-      const text = element('span', '', p.name);
-      text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', ' + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : Math.abs(minutes) + ' Min. ' + (minutes < 0 ? 'früher' : 'später'))));
-      button.append(pictogram(p.category), text);
-      button.addEventListener('click', () => {
-        unpin(s.row);
-        plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
-        renderPlan();
-        $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
-      });
-      return button;
-    }));
-    more.append(element('summary', '', 'Anderen Stopp wählen'), list);
-    item.append(more);
-  }
+  const more = element('details');
+  more.append(element('summary', '', 'Anderen Stopp wählen'), element('div', 'others'));
+  item.append(more);
+  fillOthers(item, s, index);
   return item;
+}
+
+/** Auswahl unter „Anderen Stopp wählen“: Favoriten zuerst, mit Stern. */
+function fillOthers(item, s, index) {
+  const marked = onRoute(stops.filter(p => favorites.has(p.row)));
+  const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy(), marked);
+  item.querySelector('details').hidden = !others.length;
+  item.querySelector('.others').replaceChildren(...others.map(p => {
+    const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60), text = element('span', '', p.name);
+    button.type = 'button';
+    text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', '
+      + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : durationText(Math.abs(minutes) * 60) + (minutes < 0 ? ' früher' : ' später'))));
+    button.append(pictogram(p.category), text);
+    if (favorites.has(p.row)) button.append(starPictogram());
+    button.addEventListener('click', () => {
+      unpin(s.row);
+      plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
+      renderPlan();
+      $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
+    });
+    return button;
+  }));
 }
 
 function initPlanner() {
@@ -479,7 +486,9 @@ function stopActions(p) {
 function showFavorite(p) {
   document.querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === p.row) b.setAttribute('aria-pressed', favorites.has(p.row)); });
   markers.get(p.row)?.setIcon(markerIcon(p));
-  if (plan) renderPlanFavorites();
+  if (!plan?.stops) return;
+  renderPlanFavorites();
+  $('results').querySelectorAll('.stop').forEach((item, i) => fillOthers(item, plan.stops[i], i));
 }
 
 /** Zeigt den Stern sofort und nimmt ihn zurück, wenn der Server nicht speichert. */
@@ -746,7 +755,7 @@ function initMap() {
   map = L.map('map').setView(GERMANY, 6);
   L.tileLayer(TILES, TILE_OPTIONS).addTo(map);
   routeLayer = L.layerGroup().addTo(map);
-  markerLayer = L.markerClusterGroup({ maxClusterRadius: 48, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
+  markerLayer = L.markerClusterGroup({ maxClusterRadius: 38, disableClusteringAtZoom: SINGLE_ZOOM, spiderfyOnMaxZoom: false, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
   const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
   $('mapView').addEventListener('change', e => { localStorage.setItem('haltefinder.map', e.target.value); drawMarkers(); });
   map.on('zoomend', size);
