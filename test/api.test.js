@@ -163,10 +163,12 @@ test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async (
   sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '197'");`);
 });
 
-test('Update von Version 5: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
+test('Update von Version 5 und 6: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
   const before = (await get()).stops;
-  sql(`$db->exec('UPDATE haltefinder_schema SET version = 5'); $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN 283 AND 356 AND id NOT LIKE "neu%"');`);
-  assert.equal((await get()).stops.length, before.length);
+  for (const [version, first] of [[5, 283], [6, 357]]) {
+    sql(`$db->exec('UPDATE haltefinder_schema SET version = ${version}'); $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN ${first} AND 9999 AND id NOT LIKE "neu%"');`);
+    assert.equal((await get()).stops.length, before.length);
+  }
 });
 
 test('Anmeldung verlängert sich; überall abmelden trifft nur die eigene Person', async () => {

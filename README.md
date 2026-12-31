@@ -77,7 +77,7 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 Neue Orte mit fortlaufender Nummer in `data/stops.json` eintragen. Damit vorhandene Installationen sie erhalten, `SCHEMA` in `api.php`
 erhöhen und in `upgrade()` die bisher höchste Nummer ergänzen. Das Update übernimmt auch Korrekturen an vorhandenen Orten; von Nutzern Geändertes behält seinen Inhalt.
 
-Orte ab 261 (Gudensberg–Bremerhaven, –Düsseldorf und –Fulda, jeweils mit Rückweg), Fahrbahnseiten und Korrekturen am Bestand (12/2026): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
+Orte ab 261 (Gudensberg–Bremerhaven, –Düsseldorf, –Fulda, –Frankfurt, –Bayreuth und –Berchtesgaden, jeweils mit Rückweg), Fahrbahnseiten und Korrekturen am Bestand (12/2026): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Entwicklung
 
