@@ -522,45 +522,69 @@ function priceSlot(p) {
   return [slot];
 }
 
-function fillPrices(places, waiting) {
+const FRESH = 300; // Sekunden, so lange behält auch der Server einen Preis
+const isFresh = data => data === null || Boolean(data) && Date.now() / 1000 - data.at < FRESH;
+
+/** message: was statt eines fehlenden oder neben einem alten Preis steht; busy: ein Abruf läuft noch. */
+function fillPrices(places, message, busy) {
   for (const slot of $('results').querySelectorAll('.price')) {
     const place = places.find(p => String(p.row) === slot.dataset.row);
     if (!place) continue;
     const data = prices.get(String(place.row)), price = data?.[settings.fuel];
-    const text = element('p');
+    const text = element('p'), top = element('div', 'price-top');
+    top.append(text);
     if (data && data.open !== false && Number.isFinite(price)) {
       text.append(element('strong', '', euro(price)), ' ' + FUELS[settings.fuel]);
       text.append(element('small', '', data.station + ', Stand ' + clock(data.at) + ' Uhr'));
-    } else {
-      text.append(data === undefined ? waiting : data === null ? 'Für diese Tankstelle gibt es keinen Preis.'
+      if (!place.station && !isFresh(data)) text.append(element('small', 'waiting', message));
+    } else if (data === undefined) text.append(element('span', 'waiting', message));
+    else {
+      text.append(data === null ? 'Für diese Tankstelle gibt es keinen Preis.'
         : data.open === false ? 'Tankstelle gerade geschlossen.' : 'Kein Preis für ' + FUELS[settings.fuel] + ' gemeldet.');
     }
-    const button = element('button', '', 'Günstiger in der Nähe');
-    button.type = 'button';
-    button.addEventListener('click', () => openNear(place, place.name, data && data.open !== false ? price : undefined));
-    slot.replaceChildren(text, button);
+    if (!busy && data !== null && !place.station) {
+      const refresh = element('button', 'refresh');
+      refresh.type = 'button';
+      refresh.setAttribute('aria-label', 'Preis aktualisieren: ' + place.name);
+      refresh.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">' + line('M20 5v5h-5M19.5 10A8 8 0 1 0 20 14') + '</svg>';
+      refresh.addEventListener('click', () => {
+        if (places.every(p => p.station || isFresh(prices.get(String(p.row))))) toast('Der Preis ist noch aktuell. Neue gibt es alle 5 Minuten.');
+        else loadPrices(places);
+      });
+      top.append(refresh);
+    }
+    const near = element('button', '', 'Günstiger in der Nähe');
+    near.type = 'button';
+    near.addEventListener('click', () => openNear(place, place.name, data && data.open !== false ? price : undefined));
+    slot.replaceChildren(top, near);
   }
 }
 
-/** Holt die Preise der angezeigten Stopps. Tankerkönig erlaubt eine Anfrage je Minute, deshalb höchstens zwei Nachschläge. */
+/** Holt die Preise der angezeigten Stopps. Tankerkönig erlaubt eine Anfrage je Minute; bis alle da sind, läuft ein Countdown. */
 async function loadPrices(shown) {
   const run = ++fuelRun, places = shown.filter(hasFuel), rows = places.filter(p => !p.station).map(p => String(p.row));
   $('fuelSource').hidden = !fuelOn() || !places.length;
   if (!fuelOn() || !places.length) return;
   $('source').hidden = false;
-  fillPrices(places, 'Preis wird geladen …');
+  fillPrices(places, 'Preis wird geladen …', rows.length > 0);
   if (!rows.length) return;
-  for (let round = 0; round < 3; round++) {
+  for (let round = rows.length + 2; round >= 0; round--) { // jede neue Tankstelle kann eine eigene Anfrage brauchen
     let answer;
     try { answer = await api({ action: 'fuel', rows }); } catch (e) { answer = { prices: {}, wait: 0, error: e.message }; }
     if (run !== fuelRun) return;
     for (const [row, data] of Object.entries(answer.prices)) prices.set(row, data);
-    const again = answer.wait && round < 2;
     if (plan?.fuel) renderPlanFuel();
-    fillPrices(places, again ? 'Preis folgt in etwa ' + inSeconds(answer.wait) + '.' : answer.error || 'Preis gerade nicht verfügbar.');
+    const again = answer.wait > 0 && round > 0, until = Date.now() + (answer.wait + 1) * 1000;
+    const left = () => 'Preis folgt in ' + inSeconds(Math.max(1, Math.ceil((until - Date.now()) / 1000))) + ', automatisch.';
+    fillPrices(places, again ? left() : answer.error || 'Preis gerade nicht verfügbar.', again);
     if (!again) return;
-    await pause(answer.wait + 1);
-    if (run !== fuelRun) return;
+    while (Date.now() < until) { // nur den Text ändern, damit kein Knopf unter dem Finger verschwindet
+      await pause(1);
+      if (run !== fuelRun) return;
+      const text = left();
+      $('results').querySelectorAll('.price .waiting').forEach(node => { node.textContent = text; });
+    }
+    $('results').querySelectorAll('.price .waiting').forEach(node => { node.textContent = 'Preis wird geladen …'; });
   }
 }
 
