@@ -72,6 +72,12 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 - Bei jeder Suche geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
 
+### Kategorien
+
+- Tank&Rast: Tankstelle vorhanden, meist auch Essen und WC
+- Raststätte mit WC: Essen und WC, keine Tankstelle
+- Parkplatz mit WC: nur WC
+
 ### Standard-Orte ergänzen
 
 Neue Orte mit fortlaufender Nummer in `data/stops.json` eintragen. Damit vorhandene Installationen sie erhalten, `SCHEMA` in `api.php`

@@ -55,7 +55,8 @@
   <form id="placeForm" novalidate>
     <div class="dialog-head"><h2 id="placeTitle">Ort hinzufügen</h2><button type="button" class="button" data-close>Schließen</button></div>
     <label>Name des Platzes <input id="placeName" type="text" maxlength="200" placeholder="z. B. Parkplatz an der A7" autocomplete="off"></label>
-    <label>Kategorie <select id="placeCategory"></select></label>
+    <label>Kategorie <select id="placeCategory" aria-describedby="placeCategoryHint"></select></label>
+    <p class="hint" id="placeCategoryHint"></p>
     <label>Gespeicherte Liste <select id="placeList"></select></label>
     <label>Notiz (optional) <textarea id="placeNote" rows="2" maxlength="1000" placeholder="z. B. Spielplatz, Einfahrt …"></textarea></label>
     <label class="check"><input type="checkbox" id="placeOneSided"> Liegt direkt an der Autobahn und ist nur von einer Fahrbahnseite erreichbar</label>

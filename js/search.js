@@ -1,5 +1,11 @@
 // Suche der nächsten Stopps: Kategorie, Fahrtrichtung, Fahrzeit.
 
+/** Abgrenzung der ähnlichen Kategorien */
+export const CATEGORY_HINTS = {
+  'Tank&Rast': 'Tanken, meist auch Essen und WC',
+  'Raststätte mit WC': 'Essen und WC, keine Tankstelle',
+  'Parkplatz mit WC': 'Nur WC, kein Essen, keine Tankstelle',
+};
 export const CATEGORIES = ['Tank&Rast', 'Raststätte mit WC', 'Parkplatz mit WC', 'Parkplatz ohne WC',
   'Schnellrestaurants', 'WC / Wickeln', 'Baby / Wickelstation', 'Bäckerei & Sonstige Läden'];
 
