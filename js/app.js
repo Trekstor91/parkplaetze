@@ -1,4 +1,5 @@
-import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, findNextStops } from './search.js';
+import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, durationText, findNextStops } from './search.js';
+import { PLACES, alternatives, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops } from './plan.js';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
@@ -26,7 +27,8 @@ const STYLES = {
 let stops = [], snapshot = '', user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
 let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
-let map = null, userMarker = null, markerLayer = null;
+let map = null, userMarker = null, markerLayer = null, routeLayer = null;
+let planning = false, plan = null; // plan: { from, to, routes, index, detours, stops, kept }
 let pickerMap = null, pickerMarker = null, picked = null, editingRow = null, afterLogin = null, toastTimer;
 
 const coords = (p, digits) => p.lat.toFixed(digits) + ', ' + p.lng.toFixed(digits);
@@ -90,9 +92,10 @@ async function loadStops() {
   const first = !snapshot;
   snapshot = next;
   stops = data.stops;
-  drawMarkers();
-  if (first) fitMap();
-  if ($('status').textContent === SIGNED_OUT) setStatus(current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
+  if (plan) choosePlan();
+  else drawMarkers();
+  if (first && !plan) fitMap();
+  if ($('status').textContent === SIGNED_OUT) setStatus(planning ? planPrompt() : current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
 }
 
 /** Nimmt nach dem Abmelden alle Orte vom Bildschirm. */
@@ -103,12 +106,7 @@ function signedOut() {
   stops = [];
   snapshot = '';
   map?.closePopup();
-  drawMarkers();
-  $('results').replaceChildren();
-  $('source').hidden = true;
-  $('searchButton').disabled = false;
-  $('searchButton').textContent = 'Stopps suchen';
-  $('board').removeAttribute('aria-busy');
+  clearBoard();
   setStatus(SIGNED_OUT);
   if ($('settingsDialog').open) fillSettings();
 }
@@ -132,7 +130,7 @@ function onPosition(p) {
   $('position').textContent = coords(current, 5) + ' (auf ca. ' + Math.round(p.coords.accuracy || 0) + ' m genau)';
   $('gpsmeta').textContent = heading === null ? 'Fahrtrichtung noch nicht erkannt' : 'Fahrtrichtung ' + compass(heading) + ', ' + Math.round(heading) + '°';
   $('gpsButton').disabled = false;
-  if (first) setStatus('Standort gefunden.');
+  if (first && !planning) setStatus('Standort gefunden.');
 }
 
 function onPositionError(e) {
@@ -140,7 +138,7 @@ function onPositionError(e) {
   const text = { 1: 'Standortfreigabe verweigert. Bitte die Standortberechtigung im Browser erlauben.',
     2: 'Standort derzeit nicht verfügbar. Bitte GPS prüfen.', 3: 'GPS-Zeitüberschreitung. Bitte erneut versuchen.' }[e.code] || e.message;
   $('gpsmeta').textContent = text;
-  if (!current) setStatus(text);
+  if (!current && !planning) setStatus(text);
   // Nach einer Ablehnung liefert die Beobachtung nichts mehr; der nächste Tipp startet sie neu.
   if (e.code === 1 && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
 }
@@ -160,14 +158,15 @@ async function search() {
     try { await loadStops(); } catch (e) { setStatus('Die Orte konnten nicht geladen werden. ' + e.message); return; }
   }
   if (!user) { withLogin(search); return; }
+  if (planning) { makePlan(); return; }
   if (!current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
-  const id = ++searchId; // nur die jüngste Suche darf anzeigen
+  const id = searchId = Date.now(); // nur die jüngste Suche darf anzeigen
   setStatus('Suche läuft …');
   $('searchButton').disabled = true;
   $('board').setAttribute('aria-busy', 'true');
   try {
     const result = await findNextStops(visibleStops(), { ...current, heading: settings.ahead ? heading : null, category, count: settings.count });
-    if (id === searchId) { renderResults(result); $('board').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+    if (id === searchId) { renderResults(result); showBoard(); }
   } catch (e) {
     if (id === searchId) setStatus('Die Suche ist fehlgeschlagen: ' + e.message);
   } finally {
@@ -191,6 +190,192 @@ function renderResults(result) {
   }));
 }
 
+const showBoard = () => $('board').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+
+/** Leert Tafel, Route und laufende Anfrage. */
+function clearBoard() {
+  plan = null;
+  $('results').replaceChildren();
+  $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = true;
+  $('searchButton').disabled = false;
+  $('searchButton').textContent = planning ? 'Stopps planen' : 'Stopps suchen';
+  $('board').removeAttribute('aria-busy');
+  drawMarkers();
+}
+
+// ---------- Strecke planen ----------
+const HERE = 'Mein Standort';
+const STRATEGIES = {
+  'Nach Fahrzeit': [[1, 'Spätestens nach 1 Stunde'], [1.5, 'Spätestens nach 1½ Stunden'], [2, 'Spätestens nach 2 Stunden'], [2.5, 'Spätestens nach 2½ Stunden'], [3, 'Spätestens nach 3 Stunden']]
+    .map(([hours, text]) => ['every-' + hours * 3600, text]),
+  'Nach Anzahl': [1, 2, 3, 4, 5, 6].map(n => ['count-' + n, n === 1 ? '1 Stopp' : n + ' Stopps']),
+};
+
+function strategy() {
+  const [key, value] = $('planStrategy').value.split('-');
+  return { [key]: Number(value) };
+}
+
+function setMode(plans) {
+  if (plans === planning) return;
+  planning = plans;
+  searchId = 0;
+  $('modeNow').setAttribute('aria-pressed', !plans);
+  $('modePlan').setAttribute('aria-pressed', plans);
+  $('planner').hidden = !plans;
+  $('positionArea').hidden = plans;
+  $('boardTitle').textContent = plans ? 'Geplante Stopps' : 'Nächste Stopps';
+  clearBoard();
+  fitMap();
+  setStatus(!user ? SIGNED_OUT : plans ? planPrompt() : current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
+}
+
+const planPrompt = () => ($('planTo').value ? 'Bereit zum Planen.' : 'Wähle ein Ziel.');
+
+function planChanged(event) {
+  localStorage.setItem('haltefinder.plan', JSON.stringify({ from: $('planFrom').value, to: $('planTo').value, strategy: $('planStrategy').value }));
+  if (event?.target === $('planStrategy')) { if (plan) choosePlan(); return; }
+  searchId = 0;
+  clearBoard();
+  setStatus(user ? planPrompt() : SIGNED_OUT);
+}
+
+function swapPlan() {
+  const from = $('planFrom').value;
+  $('planFrom').value = $('planTo').value || 'Gudensberg';
+  $('planTo').value = from === HERE ? '' : from;
+  planChanged();
+}
+
+async function makePlan() {
+  const fromName = $('planFrom').value, toName = $('planTo').value;
+  if (!toName) { setStatus('Wähle ein Ziel.'); $('planTo').focus(); return; }
+  if (fromName === toName) { setStatus('Start und Ziel sind gleich.'); return; }
+  if (fromName === HERE && !current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
+  const id = searchId = Date.now();
+  const from = fromName === HERE ? { ...current } : PLACES[fromName], to = PLACES[toName];
+  setStatus('Route wird berechnet …');
+  $('searchButton').disabled = true;
+  $('board').setAttribute('aria-busy', 'true');
+  try {
+    const routes = await fetchRoutePlans(from, to, fromName === HERE ? heading : null);
+    if (id !== searchId) return;
+    plan = { from, to, fromName, toName, routes, index: 0, detours: routes.map(() => null) };
+    await showRoute(0);
+    if (id === searchId) showBoard();
+  } catch (e) {
+    console.warn(e);
+    if (id === searchId) setStatus('Die Route konnte nicht berechnet werden. Bitte gleich noch einmal versuchen.');
+  } finally {
+    if (id === searchId) { $('searchButton').disabled = false; $('board').removeAttribute('aria-busy'); }
+  }
+}
+
+/** Zeigt eine der Routen; den Umweg zu Orten an Ausfahrten fragt sie einmal je Route ab. */
+async function showRoute(index) {
+  const own = plan, route = own.routes[index];
+  own.index = index;
+  if (!own.detours[index]) {
+    setStatus('Stopps werden ausgewählt …');
+    await new Promise(r => setTimeout(r, 1000)); // höchstens eine Anfrage pro Sekunde
+    const detours = await fetchDetours(own.from, own.to, placesOnRoute(stops, route), route).catch(e => { console.warn(e); return null; });
+    if (plan !== own) return;
+    own.detours[index] = detours;
+    if (own.index !== index) return;
+  }
+  choosePlan();
+  fitMap();
+}
+
+const planPlaces = () => placesOnRoute(visibleStops().filter(p => category === 'Alle' || p.category === category),
+  plan.routes[plan.index], plan.detours[plan.index] || undefined);
+
+function choosePlan() {
+  const places = planPlaces();
+  Object.assign(plan, { places }, planStops(places, plan.routes[plan.index].seconds, strategy()));
+  renderPlan();
+}
+
+function renderPlan() {
+  const route = plan.routes[plan.index], parts = legs(plan.stops, route.seconds), n = plan.stops.length;
+  const km = meters => Math.round(meters / 1000) + ' km';
+  const text = [km(route.meters) + ', ' + durationText(route.seconds) + ' reine Fahrzeit.'];
+  if (n) text.push((n === 1 ? '1\u00a0Stopp' : n + '\u00a0Stopps') + ', längste Etappe ' + durationText(Math.max(...parts)));
+  if (!plan.kept) text.push(strategy().count ? 'Mehr passende Stopps gibt es auf dieser Strecke nicht.' : 'Mit diesen Kategorien geht es nicht kürzer.');
+  else if (!n) text.push('Dafür brauchst du keine Pause.');
+  setStatus(text.join(' '));
+  $('searchButton').textContent = 'Neu planen';
+  $('source').hidden = false;
+
+  $('planRoutes').hidden = plan.routes.length < 2;
+  $('planRoutes').replaceChildren(...plan.routes.map((r, i) => {
+    const button = element('button', '', r.roads.length ? 'Über ' + r.roads.join(', ') : 'Route ' + (i + 1));
+    button.type = 'button';
+    button.setAttribute('aria-pressed', i === plan.index);
+    button.append(element('span', '', durationText(r.seconds) + ', ' + km(r.meters)));
+    button.addEventListener('click', () => showRoute(i));
+    return button;
+  }));
+
+  const leg = (seconds, to) => element('li', 'leg', durationText(seconds) + ' bis ' + to);
+  $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(parts[i], 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
+    leg(parts[n], plan.toName));
+
+  $('planGoogle').hidden = settings.navigation !== 'google';
+  $('planGoogle').href = googleRoute(plan.fromName === HERE ? null : plan.from, plan.to, plan.stops);
+  drawMarkers();
+}
+
+function planStop(s, index) {
+  const item = element('li', 'stop'), head = element('div', 'stop-head');
+  head.append(pictogram(s.category), element('h3', '', s.name), element('span'), element('span', 'about', s.category));
+  if (s.note) head.append(element('span', 'note', s.note));
+  if (s.detour === null) head.append(element('span', 'note', 'An der Ausfahrt, Umweg nicht geprüft'));
+  else if (s.detour >= 60) head.append(element('span', 'note', 'Umweg ' + durationText(s.detour)));
+  item.append(head, navLink(s));
+  const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy());
+  if (others.length) {
+    const more = element('details'), list = element('div', 'others');
+    list.append(...others.map(p => {
+      const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60);
+      button.type = 'button';
+      const text = element('span', '', p.name);
+      text.append(element('small', '', p.category + ', ' + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : Math.abs(minutes) + ' Min. ' + (minutes < 0 ? 'früher' : 'später'))));
+      button.append(pictogram(p.category), text);
+      button.addEventListener('click', () => {
+        plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
+        renderPlan();
+        $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
+      });
+      return button;
+    }));
+    more.append(element('summary', '', 'Anderen Stopp wählen'), list);
+    item.append(more);
+  }
+  return item;
+}
+
+function initPlanner() {
+  const names = Object.keys(PLACES);
+  $('planFrom').replaceChildren(new Option(HERE, HERE), ...names.map(n => new Option(n, n)));
+  $('planTo').replaceChildren(new Option('Ziel wählen …', ''), ...names.map(n => new Option(n, n)));
+  $('planStrategy').replaceChildren(...Object.entries(STRATEGIES).map(([label, options]) => {
+    const group = element('optgroup');
+    group.label = label;
+    group.append(...options.map(([value, text]) => new Option(text, value)));
+    return group;
+  }));
+  const saved = { from: 'Gudensberg', to: '', strategy: 'every-7200', ...JSON.parse(localStorage.getItem('haltefinder.plan') || '{}') };
+  $('planFrom').value = saved.from;
+  $('planTo').value = saved.to;
+  $('planStrategy').value = saved.strategy;
+  $('modeNow').addEventListener('click', () => setMode(false));
+  $('modePlan').addEventListener('click', () => setMode(true));
+  $('planner').addEventListener('change', planChanged);
+  $('planner').addEventListener('submit', e => e.preventDefault());
+  $('planSwap').addEventListener('click', swapPlan);
+}
+
 // ---------- Kategorien ----------
 function drawCategories() {
   $('categories').replaceChildren(...['Alle', ...settings.categories].map(name => {
@@ -202,6 +387,7 @@ function drawCategories() {
     chip.addEventListener('click', () => {
       category = name;
       [...$('categories').children].forEach(c => c.setAttribute('aria-pressed', c === chip));
+      if (plan) { choosePlan(); return; }
       drawMarkers();
       if (searchId && user) search();
     });
@@ -214,10 +400,17 @@ function initMap() {
   if (!L) { $('mapCount').textContent = 'Karte nicht geladen'; return; }
   map = L.map('map').setView(GERMANY, 6);
   L.tileLayer(TILES, TILE_OPTIONS).addTo(map);
-  markerLayer = L.layerGroup().addTo(map);
+  routeLayer = L.layerGroup().addTo(map);
+  markerLayer = L.markerClusterGroup({ maxClusterRadius: 48, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
   const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
   map.on('zoomend', size);
   size();
+}
+
+/** Nahe Orte als ein Schild mit Anzahl; Antippen zoomt hinein. */
+function clusterIcon(cluster) {
+  const n = cluster.getChildCount(), size = n < 10 ? 34 : n < 50 ? 40 : 46;
+  return L.divIcon({ className: 'cluster', html: element('span', '', n), iconSize: [size, size] });
 }
 
 function drawUser() {
@@ -241,18 +434,25 @@ function popup(p) {
 }
 
 function drawMarkers() {
-  const items = visibleStops().filter(p => category === 'Alle' || p.category === category);
+  const items = plan?.places || visibleStops().filter(p => category === 'Alle' || p.category === category);
   if (!map) return;
-  $('mapCount').textContent = user ? items.length + ' Orte' : 'Nicht angemeldet';
+  $('mapCount').textContent = !user ? 'Nicht angemeldet' : items.length + (plan?.places ? ' Orte an der Strecke' : ' Orte');
+  const marker = (p, icon, options) => L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, ...options }).bindPopup(() => popup(p));
+  const chosen = plan?.stops || [], rows = new Set(chosen.map(p => p.row));
   markerLayer.clearLayers();
-  for (const p of items) {
-    const icon = L.divIcon({ className: 'marker', html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
-    L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name }).bindPopup(() => popup(p)).addTo(markerLayer);
-  }
+  markerLayer.addLayers(items.filter(p => !rows.has(p.row))
+    .map(p => marker(p, L.divIcon({ className: 'marker', html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] }))));
+  routeLayer.clearLayers();
+  if (!plan) return;
+  const line = plan.routes[plan.index].points;
+  L.polyline(line, { color: '#fff', weight: 9, interactive: false }).addTo(routeLayer);
+  L.polyline(line, { color: '#00539f', weight: 5, interactive: false }).addTo(routeLayer);
+  chosen.forEach((p, i) => marker(p, L.divIcon({ className: 'chosen', html: element('span', '', i + 1), iconSize: [38, 38], popupAnchor: [0, -16] }), { zIndexOffset: 1000 }).addTo(routeLayer));
 }
 
 function fitMap() {
-  if (map && stops.length) map.fitBounds(L.latLngBounds(stops.map(p => [p.lat, p.lng])), { padding: [22, 22], maxZoom: 12 });
+  const points = plan ? plan.routes[plan.index].points : stops.map(p => [p.lat, p.lng]);
+  if (map && points.length) map.fitBounds(L.latLngBounds(points), { padding: [22, 22], maxZoom: 12 });
 }
 
 // ---------- Anmelden ----------
@@ -360,7 +560,8 @@ function applySettings(next) {
   if (!settings.categories.includes(category)) category = 'Alle';
   applyTheme();
   drawCategories();
-  drawMarkers();
+  if (plan) choosePlan();
+  else drawMarkers();
 }
 
 /** Übernimmt Anmeldestand und Einstellungen vom Server. */
@@ -477,7 +678,7 @@ function initSettings() {
   $('settingsButton').addEventListener('click', openSettings);
   $('settingsForm').addEventListener('change', changeSettings);
   $('settingsForm').addEventListener('submit', e => e.preventDefault());
-  $('settingsDialog').addEventListener('close', () => { if (searchId && user) search(); });
+  $('settingsDialog').addEventListener('close', () => { if (searchId && user && !planning) search(); });
   $('accountButton').addEventListener('click', switchAccount);
   $('inviteButton').addEventListener('click', shareInvite);
   $('inviteLink').addEventListener('focus', e => e.target.select());
@@ -562,7 +763,8 @@ async function savePlace(event) {
     map?.closePopup();
     const known = stops.some(s => s.row === stop.row);
     stops = known ? stops.map(s => (s.row === stop.row ? stop : s)) : [...stops, stop];
-    drawMarkers();
+    if (plan) choosePlan();
+    else drawMarkers();
   } catch (e) {
     message.textContent = e.message;
     if (e.status === 401) { user = null; withLogin(() => {}); }
@@ -574,6 +776,7 @@ async function savePlace(event) {
 // ---------- Start ----------
 async function start() {
   initSettings();
+  initPlanner();
   drawCategories();
   $('placeCategory').replaceChildren(new Option('Kategorie auswählen …', ''), ...CATEGORIES.map(v => new Option(v, v)));
   initMap();

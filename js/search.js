@@ -27,9 +27,9 @@ export function bearing(a, b, c, d) {
 }
 
 const headingDelta = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-const number = (v, digits) => v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+export const number = (v, digits) => v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
-function durationText(seconds) {
+export function durationText(seconds) {
   const minutes = Math.max(1, Math.round(seconds / 60));
   return minutes < 60 ? minutes + ' Min.' : Math.floor(minutes / 60) + ' Std. ' + (minutes % 60) + ' Min.';
 }
@@ -40,7 +40,7 @@ export const NAVIGATION = {
   waze: { name: 'Waze', url: p => 'https://waze.com/ul?ll=' + p + '&navigate=yes' },
 };
 
-async function table(coordinates, query, fetchFn) {
+export async function table(coordinates, query, fetchFn) {
   const points = coordinates.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
   const response = await fetchFn(ROUTER + points + '?annotations=duration,distance' + query, { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('Routendienst: HTTP ' + response.status);
