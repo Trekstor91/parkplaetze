@@ -47,6 +47,16 @@
     <p class="board-status" id="status" role="status">Standort wird gesucht …</p>
     <div class="routes" id="planRoutes" role="group" aria-label="Route" hidden></div>
     <ol id="results"></ol>
+    <section class="on-route" id="planFuel" aria-labelledby="planFuelTitle" hidden>
+      <h3 id="planFuelTitle">Günstigste Tankstelle</h3>
+      <p id="planFuelStatus" role="status"></p>
+      <div class="others" id="planFuelList"></div>
+      <button type="button" class="button" id="planFuelButton">Günstigste suchen</button>
+    </section>
+    <section class="on-route" id="planFavorites" aria-labelledby="planFavoritesTitle" hidden>
+      <h3 id="planFavoritesTitle">Weitere Favoriten an der Strecke</h3>
+      <div class="others" id="planFavoritesList"></div>
+    </section>
     <a class="button" id="planGoogle" target="_blank" rel="noopener" hidden>Ganze Strecke in Google Maps</a>
     <p class="board-source" id="source" hidden>Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS,
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a><span id="fuelSource" hidden>. Spritpreise ohne Gewähr:

@@ -77,6 +77,8 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .pict { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 5px; background: var(--c, #00539f); color: #fff; }
 .pict svg { display: block; width: 20px; height: 20px; }
 .marker .pict { width: 100%; height: 100%; box-shadow: 0 0 0 2px #fff, 0 2px 5px 1px #0006; }
+.pict.gold { background: #ffcc00; color: #17232c; }
+.marker.favorite .pict { box-shadow: 0 0 0 4px #ffcc00, 0 0 0 5.5px #17232c; }
 .far .marker .pict { border-radius: 50%; box-shadow: 0 0 0 1.5px #fff; }
 .far .marker svg { display: none; }
 .far .marker .pict { width: 14px; height: 14px; margin: 8px; }
@@ -104,6 +106,23 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .stop .note { grid-column: 2 / -1; }
 .stop .air { grid-column: 2 / -1; }
 .stop .button { display: grid; place-items: center; margin-top: 12px; background: var(--sign-deep); border-color: #fff; color: #fff; }
+.stop-actions { display: grid; grid-template-columns: 1fr; grid-auto-flow: column; gap: 8px; }
+.star { width: 52px; padding: 0; }
+.star path { fill: none; }
+.star[aria-pressed=true] path { fill: #ffcc00; }
+.stop .star[aria-pressed=true] { color: #ffcc00; }
+.pinned { margin-top: 10px; }
+.pinned button { min-height: 48px; padding: 4px 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.on-route { padding: 16px 0; border-top: 2px solid #ffffff59; }
+.on-route .pict { width: 34px; height: 34px; background: #fff; color: var(--c); }
+.on-route .other span:not(.pict) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.on-route .button { display: grid; place-items: center; width: 100%; margin-top: 12px; background: var(--sign-deep); border-color: #fff; color: #fff; }
+.on-route .others:not(:empty) { margin-top: 10px; }
+.on-route .other:disabled strong { text-decoration: none; }
+#planFuelList .other { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: start; }
+#planFuelList .other > strong { grid-column: 2; }
+.price-line { display: block; font-size: 1.2rem; font-weight: 800; }
+.on-route strong { text-decoration: underline; text-underline-offset: 4px; }
 .leg { padding: 10px 0 10px 56px; border-top: 2px solid #ffffff59; font-weight: 600; }
 .leg + .stop { border-top: 0; padding-top: 2px; }
 .stop details { margin-top: 6px; }

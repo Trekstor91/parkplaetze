@@ -44,7 +44,7 @@ before(async () => {
   assert.ok(php.includes(fuel));
   await new Promise(r => fuelServer.listen(0, '127.0.0.1', r));
   writeFileSync(join(dir, 'api.php'), php.replace(host, "const SETUP_HOST = '127.0.0.1';").replace(fuel, `const FUEL_API = 'http://127.0.0.1:${fuelServer.address().port}/';`));
-  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema', 'fuel', 'stations'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
+  sql(`foreach (['users', 'places', 'logins', 'invites', 'schema', 'fuel', 'stations', 'favorites'] as $t) $db->exec("DROP TABLE IF EXISTS haltefinder_$t");`);
   server = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', dir], { stdio: 'ignore', env: { ...process.env, PHP_CLI_SERVER_WORKERS: '4' }, detached: true });
   for (let i = 0; i < 50; i++) { try { await fetch(url); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('PHP-Server startet nicht');
@@ -81,7 +81,7 @@ test('Grundbestand liegt unverändert in der Datenbank', async () => {
 test('schreiben nur nach Anmeldung', async () => {
   const anonymous = { Cookie: '' };
   assert.deepEqual(await fetch(url).then(r => r.json()), { user: null, settings: null }); // keine Orte ohne Anmeldung
-  for (const action of ['save', 'settings', 'invite', 'pin', 'fuel', 'fuel-near', 'fuel-key']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
+  for (const action of ['save', 'settings', 'invite', 'pin', 'favorite', 'fuel', 'fuel-near', 'fuel-key']) assert.equal((await post({ action, pin: '1111' }, anonymous)).status, 401);
   const forged = { Cookie: 'haltefinder=' + Buffer.from('änna').toString('hex') + '.99999999999.' + 'a'.repeat(64) };
   assert.equal((await post({ action: 'save', row: id(1), place }, forged)).status, 401);
   assert.equal((await login('Änna', '9999')).status, 403);
@@ -119,6 +119,22 @@ test('hinzufügen, wiederholen, ändern', async () => {
   assert.deepEqual(stops.find(s => s.row === '2').name, 'Geändert');
   assert.deepEqual(stops.at(-1), { row: id(1), ...place, oneSided: true, list: 'Eigene Ergänzungen' });
   assert.equal(stops[0].row, '2');
+});
+
+test('Favoriten gehören zur Person und überstehen Wiederholungen', async () => {
+  const mark = (row, on, headers) => post({ action: 'favorite', row, on }, headers);
+  assert.deepEqual((await get()).favorites, []);
+  await mark(id(1), true);
+  await mark('3', true);
+  assert.deepEqual((await mark('3', true)).data, { favorites: ['3', id(1)] });
+  assert.equal((await mark('9999', true)).status, 404);
+  assert.equal((await mark(null, true)).status, 404);
+  assert.deepEqual((await get()).favorites, ['3', id(1)]);
+  const dora = { Cookie: (await login('Dora', '4711')).cookie.split(';')[0] };
+  assert.deepEqual((await mark('6', true, dora)).data.favorites, ['6']);
+  assert.deepEqual((await mark('3', false)).data.favorites, [id(1)]);
+  await mark(id(1), false);
+  assert.deepEqual((await get()).favorites, []);
 });
 
 test('gleichzeitiges Speichern verliert nichts', async () => {
@@ -176,9 +192,9 @@ test('Update von Version 3: Dubletten verschwinden, geänderte bleiben', async (
   sql(`$db->exec("DELETE FROM haltefinder_places WHERE id = '197'");`);
 });
 
-test('Update von Version 5, 6, 8, 9 und 10: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
+test('Update von Version 5 bis 11: neue Strecken kommen dazu, eigene Orte bleiben', async () => {
   const before = (await get()).stops;
-  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614], [10, 645]]) {
+  for (const [version, first] of [[5, 283], [6, 357], [8, 510], [9, 614], [10, 645], [11, 645]]) {
     sql(`$db->exec('UPDATE haltefinder_schema SET version = ${version}'); $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN ${first} AND 9999 AND id NOT LIKE "neu%"');`);
     assert.equal((await get()).stops.length, before.length);
   }
@@ -223,6 +239,8 @@ test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Sch
   fuelAnswer = () => ({ ok: true, stations: [at(1, 'Muster West', 50.0, { e5: 9 }), at(2, 'Muster Ost', 50.01, { diesel: false }), { id: 'kaputt' }] });
   const both = await Promise.all([1, 2, 3, 4].map(() => ask([id(501), id(502), '1'])));
   assert.equal(fuelCalls.length, 1); // gleichzeitig, trotzdem eine Anfrage
+  assert.equal((await post({ action: 'fuel-near', lat: 50, lng: 9 })).data.stations.length, 2); // dieselbe Antwort dient auch der Umkreissuche
+  assert.equal(fuelCalls.length, 1);
   assert.equal(fuelCalls[0].method, 'list.php');
   assert.ok(both.every(r => r.status === 200));
   const { prices, wait } = (await ask([id(501), id(502)])).data;

@@ -47,6 +47,29 @@ test('Ausstattung und Umweg entscheiden bei ähnlicher Lage', () => {
   assert.equal(pick([place(1, 100, 'Parkplatz mit WC'), place(2, 180)]), 1);
 });
 
+test('Favoriten gewinnen bei ähnlicher Lage, aber nicht um jeden Preis', () => {
+  const pick = places => planStops(places, 200 * 60, { count: 1 }).stops[0].row;
+  assert.equal(pick([place(1, 100), place(2, 110, 'Parkplatz mit WC', { favorite: true })]), 2);
+  assert.equal(pick([place(1, 100), place(2, 180, 'Tank&Rast', { favorite: true })]), 1);
+});
+
+test('Fest eingeplante Orte sind immer dabei, der Rest verteilt sich darum', () => {
+  const fix = (...rows) => every10.map(p => ({ ...p, fixed: rows.includes(p.row) }));
+  const rows = (places, minutes, strategy) => { const r = planStops(places, minutes * 60, strategy); return [r.kept, ...r.stops.map(p => p.row)]; };
+  assert.deepEqual(rows(fix(5), 360, { count: 1 }), [true, 5]);
+  assert.deepEqual(rows(fix(5, 6, 30), 360, { count: 2 }), [true, 5, 6, 30]); // mehr feste Orte als gewünschte Stopps
+  assert.deepEqual(rows(fix(9), 100, { every: 7200 }), [true, 9]); // auch ohne nötige Pause
+  for (const strategy of [{ count: 3 }, { count: 5 }, { every: 7200 }]) {
+    const { stops, kept } = planStops(fix(4, 25), 360 * 60, strategy);
+    assert.ok(kept && [4, 25].every(r => stops.some(p => p.row === r)), JSON.stringify(strategy));
+    if (strategy.every) assert.ok(legs(stops, 360 * 60).every(s => s <= 7200));
+    else assert.equal(stops.length, strategy.count);
+  }
+  const same = [place(1, 60, 'Tank&Rast', { fixed: true }), place(2, 60, 'Tank&Rast', { fixed: true })];
+  assert.deepEqual(rows(same, 120, { count: 1 }), [true, 1, 2]);
+  assert.deepEqual(rows([place(1, 30, 'Tank&Rast', { fixed: true })], 600, { every: 7200 }), [false, 1]);
+});
+
 test('Alternativen liegen zwischen den Nachbarn und halten die Fahrzeit ein', () => {
   const total = 240 * 60, stops = [place(12, 120)];
   assert.deepEqual(alternatives(every10, stops, 0, total, { every: 7200 }), []);

@@ -24,6 +24,7 @@ const TABLE_PLACES = 98; // mit Start und Ziel 100 Punkte je Anfrage
 // Nachteil einer Kategorie in Minuten: So viel schlechter darf ein Ort mit besserer Ausstattung liegen.
 const PENALTY = { 'Tank&Rast': 0, 'Raststätte mit WC': 2, 'Schnellrestaurants': 6, 'Parkplatz mit WC': 8, 'WC / Wickeln': 8,
   'Baby / Wickelstation': 8, 'Bäckerei & Sonstige Läden': 12, 'Parkplatz ohne WC': 40 };
+const FAVORITE_BONUS = 25; // Vorteil eines Favoriten in denselben Minuten
 
 /** Routen vom Start zum Ziel, die schnellste zuerst: { meters, seconds, roads, points, times }. */
 export async function fetchRoutePlans(from, to, heading, fetchFn = fetch) {
@@ -113,18 +114,23 @@ export function legs(stops, total) {
   return all.slice(1).map((p, i) => between(all[i], p));
 }
 
-const placeCost = p => (PENALTY[p.category] ?? 12) + detourOf(p) / 60;
+const placeCost = p => (PENALTY[p.category] ?? 12) + detourOf(p) / 60 - (p.favorite ? FAVORITE_BONUS : 0);
 const legCost = (seconds, ideal) => ((seconds - ideal) / 60) ** 2 / 20;
 
-/** Beste Verteilung von n Stopps: gleichmäßige Etappen, gute Ausstattung, wenig Umweg. */
+/** Beste Verteilung von n Stopps: gleichmäßige Etappen, Favoriten, gute Ausstattung, wenig Umweg. Orte mit fixed sind immer dabei. */
 function distribute(places, total, n, limit) {
   const ideal = total / (n + 1), start = { at: 0, detour: 0 }, end = { at: total, detour: 0 };
-  const step = (a, b) => { const s = between(a, b); return s > limit || b.at <= a.at ? Infinity : legCost(s, ideal); };
-  let row = places.map(p => ({ cost: step(start, p) + placeCost(p), stops: [p] }));
+  const step = (a, b) => {
+    const s = between(a, b);
+    return s > limit || b.at < a.at || (b.at === a.at && !(a.fixed && b.fixed)) ? Infinity : legCost(s, ideal);
+  };
+  const fixed = places.flatMap((p, i) => (p.fixed ? i : [])), last = fixed.at(-1) ?? 0;
+  const from = places.map((_, i) => fixed.findLast(f => f < i) ?? 0); // davor darf kein Stopp liegen, sonst fehlt ein fester
+  let row = places.map((p, i) => ({ cost: fixed[0] < i ? Infinity : step(start, p) + placeCost(p), stops: [p] }));
   for (let k = 1; k < n; k++) {
     row = places.map((p, i) => {
       let best = { cost: Infinity };
-      for (let j = 0; j < i; j++) {
+      for (let j = from[i]; j < i; j++) {
         const cost = row[j].cost + step(places[j], p);
         if (cost < best.cost) best = { cost, stops: row[j].stops };
       }
@@ -132,24 +138,27 @@ function distribute(places, total, n, limit) {
     });
   }
   let best = { cost: Infinity };
-  row.forEach((r, i) => { const cost = r.cost + step(places[i], end); if (cost < best.cost) best = { cost, stops: r.stops }; });
+  row.forEach((r, i) => { if (i < last) return; const cost = r.cost + step(places[i], end); if (cost < best.cost) best = { cost, stops: r.stops }; });
   return best.stops || null;
 }
 
 /**
  * strategy: { every: Sekunden } hält spätestens nach dieser Fahrzeit, mit möglichst wenigen Stopps;
  *           { count: n } verteilt genau n Stopps.
+ * Orte mit fixed sind immer dabei, auch wenn es dadurch mehr Stopps werden.
  * kept: false, wenn die Vorgabe mit diesen Orten nicht aufgeht; dann kommt die beste Näherung.
  */
 export function planStops(places, total, strategy) {
+  const fixed = places.filter(p => p.fixed).length;
   if (strategy.count) {
-    for (let n = strategy.count; n > 0; n--) {
+    const wanted = Math.max(strategy.count, fixed);
+    for (let n = wanted; n > 0; n--) {
       const stops = distribute(places, total, n, Infinity);
-      if (stops) return { stops, kept: n === strategy.count };
+      if (stops) return { stops, kept: n === wanted };
     }
     return { stops: [], kept: false };
   }
-  const least = Math.ceil(total / strategy.every) - 1;
+  const least = Math.max(Math.ceil(total / strategy.every) - 1, fixed);
   if (least < 1) return { stops: [], kept: true };
   for (let n = least; n <= least + 3; n++) {
     const stops = distribute(places, total, n, strategy.every);
