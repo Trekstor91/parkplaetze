@@ -78,6 +78,16 @@ test('Alternativen liegen zwischen den Nachbarn und halten die Fahrzeit ein', ()
   assert.ok(free.every(p => p.row !== 12 && Math.abs(p.at - 7200) <= 1500));
 });
 
+test('Alternativen: Favoriten des Abschnitts stehen oben, auch weit entfernte', () => {
+  const total = 360 * 60, stops = [place(12, 120), place(24, 240)], mark = (...rows) => every10.filter(p => rows.includes(p.row));
+  const rows = favorites => alternatives(every10, stops, 0, total, { every: 7200 }, favorites).map(p => p.row);
+  assert.deepEqual(rows(mark(2, 11, 12, 20, 24, 30)), [11, 20, 2]); // ohne den Stopp selbst und ohne andere Abschnitte
+  const free = alternatives(every10, stops, 0, total, { count: 2 }, mark(11)).map(p => p.row);
+  assert.equal(free[0], 11);
+  assert.equal(free.length, 4);
+  assert.equal(new Set(free).size, 4);
+});
+
 test('Routen und Umwege werden richtig gelesen', async () => {
   const urls = [];
   const reply = json => async url => { urls.push(url); return { ok: true, json: async () => json }; };

@@ -410,27 +410,33 @@ function planStop(s, index) {
     row.append(' ', button);
     item.append(row);
   }
-  const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy());
-  if (others.length) {
-    const more = element('details'), list = element('div', 'others');
-    list.append(...others.map(p => {
-      const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60);
-      button.type = 'button';
-      const text = element('span', '', p.name);
-      text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', ' + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : Math.abs(minutes) + ' Min. ' + (minutes < 0 ? 'früher' : 'später'))));
-      button.append(pictogram(p.category), text);
-      button.addEventListener('click', () => {
-        unpin(s.row);
-        plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
-        renderPlan();
-        $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
-      });
-      return button;
-    }));
-    more.append(element('summary', '', 'Anderen Stopp wählen'), list);
-    item.append(more);
-  }
+  const more = element('details');
+  more.append(element('summary', '', 'Anderen Stopp wählen'), element('div', 'others'));
+  item.append(more);
+  fillOthers(item, s, index);
   return item;
+}
+
+/** Auswahl unter „Anderen Stopp wählen“: Favoriten zuerst, mit Stern. */
+function fillOthers(item, s, index) {
+  const marked = onRoute(stops.filter(p => favorites.has(p.row)));
+  const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy(), marked);
+  item.querySelector('details').hidden = !others.length;
+  item.querySelector('.others').replaceChildren(...others.map(p => {
+    const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60), text = element('span', '', p.name);
+    button.type = 'button';
+    text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', '
+      + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : durationText(Math.abs(minutes) * 60) + (minutes < 0 ? ' früher' : ' später'))));
+    button.append(pictogram(p.category), text);
+    if (favorites.has(p.row)) button.append(starPictogram());
+    button.addEventListener('click', () => {
+      unpin(s.row);
+      plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
+      renderPlan();
+      $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
+    });
+    return button;
+  }));
 }
 
 function initPlanner() {
@@ -480,7 +486,9 @@ function stopActions(p) {
 function showFavorite(p) {
   document.querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === p.row) b.setAttribute('aria-pressed', favorites.has(p.row)); });
   markers.get(p.row)?.setIcon(markerIcon(p));
-  if (plan) renderPlanFavorites();
+  if (!plan?.stops) return;
+  renderPlanFavorites();
+  $('results').querySelectorAll('.stop').forEach((item, i) => fillOthers(item, plan.stops[i], i));
 }
 
 /** Zeigt den Stern sofort und nimmt ihn zurück, wenn der Server nicht speichert. */
