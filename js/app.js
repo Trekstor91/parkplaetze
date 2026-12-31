@@ -1,5 +1,5 @@
 import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, durationText, findNextStops } from './search.js';
-import { FUELS, clock, difference, euro, nearbyStations, stationName } from './fuel.js';
+import { FUELS, cheapest, clock, difference, euro, nearbyStations, stationName, stationPlaces } from './fuel.js';
 import { PLACES, alternatives, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops } from './plan.js';
 
 const $ = id => document.getElementById(id);
@@ -25,9 +25,15 @@ const STYLES = {
   'Bäckerei & Sonstige Läden': ['#7d5a00', line('M5 8h14l1 13H4zM9 11V6a3 3 0 0 1 6 0v5')],
 };
 
+const FAVORITES = 'Favoriten'; // Filter neben den Kategorien
+const STAR = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z';
+
 let stops = [], snapshot = '', user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
 let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
+let favorites = new Set(), pins = new Set(); // Nummern: gemerkte Orte, fest eingeplante Favoriten
+const extras = new Map(); // eingeplante Tankstellen, die kein gespeicherter Ort sind
+const markers = new Map(); // Nummer → Schild auf der Karte
 let map = null, userMarker = null, markerLayer = null, routeLayer = null;
 let fuelReady = false, fuelRun = 0, near = null; // near: { point, title, reference, stations, at, all }
 const prices = new Map(); // Ort → Preis, null: keine Tankstelle gefunden
@@ -50,6 +56,12 @@ function pictogram(name) {
   const node = element('span', 'pict');
   node.style.setProperty('--c', color);
   node.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + shape + '</svg>';
+  return node;
+}
+
+function starPictogram() {
+  const node = element('span', 'pict gold');
+  node.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + STAR + '" fill="currentColor"/></svg>';
   return node;
 }
 
@@ -90,9 +102,10 @@ async function loadStops() {
     return;
   }
   fuelReady = Boolean(data.fuel);
+  favorites = new Set(data.favorites);
   useAccount(data);
   showFuelButton();
-  const next = JSON.stringify(data.stops);
+  const next = JSON.stringify([data.stops, data.favorites]);
   if (next === snapshot) return;
   const first = !snapshot;
   snapshot = next;
@@ -110,6 +123,8 @@ function signedOut() {
   searchId = searchId && searchId + 1; // eine laufende Suche zeigt nichts mehr an
   fuelReady = false;
   prices.clear();
+  favorites.clear();
+  clearPins();
   closeNear();
   showFuelButton();
   stops = [];
@@ -174,7 +189,7 @@ async function search() {
   $('searchButton').disabled = true;
   $('board').setAttribute('aria-busy', 'true');
   try {
-    const result = await findNextStops(visibleStops(), { ...current, heading: settings.ahead ? heading : null, category, count: settings.count });
+    const result = await findNextStops(chosenStops(), { ...current, heading: settings.ahead ? heading : null, category: 'Alle', count: settings.count });
     if (id === searchId) { renderResults(result); showBoard(); }
   } catch (e) {
     if (id === searchId) setStatus('Die Suche ist fehlgeschlagen: ' + e.message);
@@ -185,7 +200,7 @@ async function search() {
 
 function renderResults(result) {
   const where = result.headingAvailable ? 'In Fahrtrichtung ' + compass(heading) + (result.sideChecked ? '' : ', Fahrbahnseite nicht geprüft') : settings.ahead ? 'In alle Richtungen, weil die Fahrtrichtung noch nicht erkannt ist' : 'In alle Richtungen';
-  setStatus(result.stops.length ? where + (category === 'Alle' ? '' : ', nur ' + category) + '.' : result.message);
+  setStatus(result.stops.length ? where + (category === 'Alle' ? '' : ', nur ' + category) + '.' : noFavorites() || result.message);
   $('searchButton').textContent = 'Neu suchen';
   $('source').hidden = !result.stops.some(s => s.routeAvailable);
   $('results').replaceChildren(...result.stops.map(s => {
@@ -194,7 +209,7 @@ function renderResults(result) {
     if (s.routeAvailable) head.append(element('span', 'distance', s.distanceText), element('span', 'about', s.category), element('span', 'time', s.durationText));
     else head.append(element('span'), element('span', 'about', s.category), element('span', 'air', s.distanceText + ', Fahrzeit nicht verfügbar'));
     if (s.note) head.append(element('span', 'note', s.note));
-    item.append(head, ...priceSlot(s), navLink(s));
+    item.append(head, ...priceSlot(s), stopActions(s));
     return item;
   }));
   loadPrices(result.stops);
@@ -207,7 +222,7 @@ function clearBoard() {
   plan = null;
   fuelRun++;
   $('results').replaceChildren();
-  $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = true;
+  $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = $('planFavorites').hidden = $('planFuel').hidden = true;
   $('searchButton').disabled = false;
   $('searchButton').textContent = planning ? 'Stopps planen' : 'Stopps suchen';
   $('board').removeAttribute('aria-busy');
@@ -248,6 +263,7 @@ function planChanged(event) {
   localStorage.setItem('haltefinder.plan', JSON.stringify({ from: $('planFrom').value, to: $('planTo').value, strategy: $('planStrategy').value }));
   if (event?.target === $('planStrategy')) { if (plan) choosePlan(); return; }
   searchId = 0;
+  clearPins();
   clearBoard();
   setStatus(user ? planPrompt() : SIGNED_OUT);
 }
@@ -286,11 +302,12 @@ async function makePlan() {
 /** Zeigt eine der Routen; den Umweg zu Orten an Ausfahrten fragt sie einmal je Route ab. */
 async function showRoute(index) {
   const own = plan, route = own.routes[index];
+  if (own.index !== index) own.fuel = null;
   own.index = index;
   if (!own.detours[index]) {
     setStatus('Stopps werden ausgewählt …');
     await new Promise(r => setTimeout(r, 1000)); // höchstens eine Anfrage pro Sekunde
-    const detours = await fetchDetours(own.from, own.to, placesOnRoute(stops, route), route).catch(e => { console.warn(e); return null; });
+    const detours = await fetchDetours(own.from, own.to, placesOnRoute([...stops, ...extras.values()], route), route).catch(e => { console.warn(e); return null; });
     if (plan !== own) return;
     own.detours[index] = detours;
     if (own.index !== index) return;
@@ -299,11 +316,11 @@ async function showRoute(index) {
   fitMap();
 }
 
-const planPlaces = () => placesOnRoute(visibleStops().filter(p => category === 'Alle' || p.category === category),
-  plan.routes[plan.index], plan.detours[plan.index] || undefined);
+const onRoute = places => placesOnRoute(places, plan.routes[plan.index], plan.detours[plan.index] || undefined);
 
 function choosePlan() {
-  const places = planPlaces();
+  const chosen = new Set(chosenStops());
+  const places = onRoute([...stops.filter(p => chosen.has(p) || pins.has(p.row)), ...extras.values()].map(p => ({ ...p, favorite: favorites.has(p.row), fixed: pins.has(p.row) })));
   Object.assign(plan, { places }, planStops(places, plan.routes[plan.index].seconds, strategy()));
   renderPlan();
 }
@@ -313,7 +330,8 @@ function renderPlan() {
   const km = meters => Math.round(meters / 1000) + ' km';
   const text = [km(route.meters) + ', ' + durationText(route.seconds) + ' reine Fahrzeit.'];
   if (n) text.push((n === 1 ? '1\u00a0Stopp' : n + '\u00a0Stopps') + ', längste Etappe ' + durationText(Math.max(...parts)));
-  if (!plan.kept) text.push(strategy().count ? 'Mehr passende Stopps gibt es auf dieser Strecke nicht.' : 'Mit diesen Kategorien geht es nicht kürzer.');
+  if (noFavorites()) text.push(noFavorites());
+  else if (!plan.kept) text.push(category === FAVORITES ? 'Deine Favoriten allein reichen dafür nicht.' : strategy().count ? 'Mehr passende Stopps gibt es auf dieser Strecke nicht.' : 'Mit diesen Kategorien geht es nicht kürzer.');
   else if (!n) text.push('Dafür brauchst du keine Pause.');
   setStatus(text.join(' '));
   $('searchButton').textContent = 'Neu planen';
@@ -333,10 +351,47 @@ function renderPlan() {
   $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(parts[i], 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
     leg(parts[n], plan.toName));
   loadPrices(plan.stops);
+  renderPlanFavorites();
+  renderPlanFuel();
 
   $('planGoogle').hidden = settings.navigation !== 'google';
   $('planGoogle').href = googleRoute(plan.fromName === HERE ? null : plan.from, plan.to, plan.stops);
   drawMarkers();
+}
+
+/** Favoriten an der Strecke, die noch kein Stopp sind; Antippen plant sie fest ein. */
+function renderPlanFavorites() {
+  const used = new Set(plan.stops.map(p => p.row)), list = onRoute(stops.filter(p => favorites.has(p.row) && !used.has(p.row)));
+  $('planFavorites').hidden = !list.length;
+  $('planFavoritesList').replaceChildren(...list.map(p => {
+    const button = element('button', 'other'), text = element('span', '', p.name);
+    button.type = 'button';
+    button.setAttribute('aria-label', p.name + ' als Stopp einplanen');
+    text.append(element('small', '', 'Nach ' + durationText(p.at) + (p.detour >= 60 ? ', Umweg ' + durationText(p.detour) : '')));
+    button.append(pictogram(p.category), text, element('strong', '', 'Einplanen'));
+    button.addEventListener('click', () => pin(p, true));
+    return button;
+  }));
+}
+
+function unpin(row) {
+  pins.delete(row);
+  extras.delete(row);
+}
+
+function clearPins() {
+  pins.clear();
+  extras.clear();
+}
+
+function pin(place, on) {
+  if (on) pins.add(place.row);
+  else unpin(place.row);
+  choosePlan();
+  const card = $('results').querySelectorAll('.stop')[plan.stops.findIndex(p => p.row === place.row)];
+  toast(on ? place.name + ' ist fest eingeplant' : 'Stopps neu verteilt');
+  (card?.querySelector('a') || $('searchButton')).focus({ preventScroll: true });
+  if (on) card?.scrollIntoView({ block: 'center' });
 }
 
 function planStop(s, index) {
@@ -345,7 +400,15 @@ function planStop(s, index) {
   if (s.note) head.append(element('span', 'note', s.note));
   if (s.detour === null) head.append(element('span', 'note', 'An der Ausfahrt, Umweg nicht geprüft'));
   else if (s.detour >= 60) head.append(element('span', 'note', 'Umweg ' + durationText(s.detour)));
-  item.append(head, ...priceSlot(s), navLink(s));
+  item.append(head, ...priceSlot(s), stopActions(s));
+  if (pins.has(s.row)) {
+    const row = element('p', 'pinned', 'Fest eingeplant.'), button = element('button', '', 'Freigeben');
+    button.type = 'button';
+    button.setAttribute('aria-label', s.name + ' nicht mehr fest einplanen');
+    button.addEventListener('click', () => pin(s, false));
+    row.append(' ', button);
+    item.append(row);
+  }
   const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy());
   if (others.length) {
     const more = element('details'), list = element('div', 'others');
@@ -353,9 +416,10 @@ function planStop(s, index) {
       const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60);
       button.type = 'button';
       const text = element('span', '', p.name);
-      text.append(element('small', '', p.category + ', ' + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : Math.abs(minutes) + ' Min. ' + (minutes < 0 ? 'früher' : 'später'))));
+      text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', ' + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : Math.abs(minutes) + ' Min. ' + (minutes < 0 ? 'früher' : 'später'))));
       button.append(pictogram(p.category), text);
       button.addEventListener('click', () => {
+        unpin(s.row);
         plan.stops = plan.stops.map((old, i) => (i === index ? p : old));
         renderPlan();
         $('results').querySelectorAll('.stop')[index].querySelector('a').focus({ preventScroll: true });
@@ -387,6 +451,50 @@ function initPlanner() {
   $('planner').addEventListener('change', planChanged);
   $('planner').addEventListener('submit', e => e.preventDefault());
   $('planSwap').addEventListener('click', swapPlan);
+}
+
+// ---------- Favoriten ----------
+const isChosen = p => category === 'Alle' || (category === FAVORITES ? favorites.has(p.row) : p.category === category);
+const chosenStops = () => visibleStops().filter(isChosen);
+const noFavorites = () => (category === FAVORITES && !favorites.size ? 'Du hast noch keine Favoriten. Tippe bei einem Ort auf den Stern.' : '');
+
+function star(p) {
+  const button = element('button', 'button star');
+  button.type = 'button';
+  button.dataset.star = p.row;
+  button.setAttribute('aria-label', p.name + ' als Favorit');
+  button.setAttribute('aria-pressed', favorites.has(p.row));
+  button.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="' + STAR + '" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  button.addEventListener('click', () => withLogin(() => toggleFavorite(p)));
+  return button;
+}
+
+function stopActions(p) {
+  const row = element('div', 'stop-actions');
+  row.append(navLink(p));
+  if (!p.station) row.append(star(p));
+  return row;
+}
+
+function showFavorite(p) {
+  document.querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === p.row) b.setAttribute('aria-pressed', favorites.has(p.row)); });
+  markers.get(p.row)?.setIcon(markerIcon(p));
+  if (plan) renderPlanFavorites();
+}
+
+/** Zeigt den Stern sofort und nimmt ihn zurück, wenn der Server nicht speichert. */
+async function toggleFavorite(p) {
+  const on = !favorites.has(p.row), set = value => { if (value) favorites.add(p.row); else favorites.delete(p.row); showFavorite(p); };
+  loadId++; // ein gerade laufendes Laden kennt den neuen Stand noch nicht
+  set(on);
+  try {
+    await api({ action: 'favorite', row: p.row, on });
+    loadId++;
+    toast(on ? 'Als Favorit gemerkt: ' + p.name : 'Kein Favorit mehr: ' + p.name);
+  } catch (e) {
+    set(!on);
+    toast('Nicht gespeichert. ' + e.message);
+  }
 }
 
 // ---------- Spritpreise ----------
@@ -427,22 +535,109 @@ function fillPrices(places, waiting) {
 
 /** Holt die Preise der angezeigten Stopps. Tankerkönig erlaubt eine Anfrage je Minute, deshalb höchstens zwei Nachschläge. */
 async function loadPrices(shown) {
-  const run = ++fuelRun, places = shown.filter(hasFuel);
+  const run = ++fuelRun, places = shown.filter(hasFuel), rows = places.filter(p => !p.station).map(p => String(p.row));
   $('fuelSource').hidden = !fuelOn() || !places.length;
   if (!fuelOn() || !places.length) return;
   $('source').hidden = false;
   fillPrices(places, 'Preis wird geladen …');
+  if (!rows.length) return;
   for (let round = 0; round < 3; round++) {
     let answer;
-    try { answer = await api({ action: 'fuel', rows: places.map(p => String(p.row)) }); } catch (e) { answer = { prices: {}, wait: 0, error: e.message }; }
+    try { answer = await api({ action: 'fuel', rows }); } catch (e) { answer = { prices: {}, wait: 0, error: e.message }; }
     if (run !== fuelRun) return;
     for (const [row, data] of Object.entries(answer.prices)) prices.set(row, data);
     const again = answer.wait && round < 2;
+    if (plan?.fuel) renderPlanFuel();
     fillPrices(places, again ? 'Preis folgt in etwa ' + inSeconds(answer.wait) + '.' : answer.error || 'Preis gerade nicht verfügbar.');
     if (!again) return;
     await pause(answer.wait + 1);
     if (run !== fuelRun) return;
   }
+}
+
+/**
+ * Sucht rund um die geplanten Stopps die günstigsten Tankstellen an der Route, nacheinander, weil nur eine Abfrage pro Minute erlaubt ist.
+ * Jeder fertige Abschnitt erscheint sofort.
+ */
+async function findCheapest() {
+  const own = plan, route = own.routes[own.index], fuel = settings.fuel;
+  const middle = route.points[route.times.findIndex(t => t >= route.seconds / 2)] || route.points[0];
+  const points = own.stops.length ? own.stops : [{ lat: middle[0], lng: middle[1] }];
+  const search = own.fuel = { fuel, total: points.length, done: 0, found: [], running: true, text: '' };
+  const active = () => plan === own && own.fuel === search;
+  const say = text => { search.text = text; renderPlanFuel(); };
+  try {
+    for (const point of points) {
+      say('');
+      let answer;
+      while (!(answer = await api({ action: 'fuel-near', lat: point.lat, lng: point.lng })).stations) {
+        for (let left = answer.wait + 1; left > 0; left--) {
+          if (!active()) return;
+          say('weiter in ' + inSeconds(left));
+          await pause(1);
+        }
+        if (!active()) return;
+      }
+      if (!active()) return;
+      const near = placesOnRoute(stationPlaces(answer.stations, fuel, answer.at), route);
+      await pause(1); // höchstens eine Routenanfrage pro Sekunde
+      const detours = near.length ? await fetchDetours(own.from, own.to, near, route).catch(e => { console.warn(e); return undefined; }) : undefined;
+      if (!active()) return;
+      const known = new Map([...search.found, ...placesOnRoute(near, route, detours)].map(p => [p.row, p]));
+      search.found = cheapest(known.values(), fuel);
+      search.done++;
+    }
+  } catch (e) {
+    if (active()) search.error = e.message;
+  }
+  if (!active()) return;
+  search.running = false;
+  say('');
+}
+
+function renderPlanFuel() {
+  $('planFuel').hidden = !fuelOn();
+  if (!fuelOn()) return;
+  if (plan.fuel && plan.fuel.fuel !== settings.fuel) plan.fuel = null; // anderer Kraftstoff gewählt
+  const search = plan.fuel, name = FUELS[settings.fuel];
+  $('fuelSource').hidden = false;
+  $('planFuelButton').hidden = Boolean(search?.running);
+  $('planFuelButton').textContent = search ? 'Neu suchen' : 'Günstigste suchen';
+  const status = [];
+  if (!search) {
+    const n = plan.stops.length;
+    status.push('Vergleicht ' + name + ' an der Strecke, im Umkreis von 25 km um ' + (n > 1 ? 'deine ' + n + ' Stopps' : n ? 'deinen Stopp' : 'die Mitte der Strecke') + '.'
+      + (n > 1 ? ' Dauert bis zu ' + n + ' Minuten.' : ''));
+  } else {
+    if (search.running) status.push('Abschnitt ' + (search.done + 1) + ' von ' + search.total + ' wird geprüft' + (search.text ? ', ' + search.text : '') + ' …');
+    else if (!search.found.length && !search.error) status.push('Keine offene Tankstelle mit Preis für ' + name + ' an der Strecke gefunden.');
+    else if (search.found.length) status.push(name + ', mit höchstens 10 Minuten Umweg.');
+    if (search.error) status.push(search.error);
+  }
+  $('planFuelStatus').textContent = status.join(' ');
+  const compare = plan.stops.filter(p => !p.station).map(p => prices.get(p.row)).filter(d => d && d.open !== false && Number.isFinite(d[settings.fuel])).map(d => d[settings.fuel]);
+  const reference = compare.length ? Math.min(...compare) : undefined;
+  const key = JSON.stringify([search?.found.map(p => p.row + p.station.at), plan.stops.map(p => p.row), reference]);
+  if ($('planFuelList').dataset.key === key) return; // der Countdown soll die Knöpfe nicht unter dem Finger austauschen
+  $('planFuelList').dataset.key = key;
+  $('planFuelList').replaceChildren(...(search?.found || []).map(p => {
+    const button = element('button', 'other'), price = p.station[settings.fuel], text = element('span');
+    text.append(element('b', 'price-line', euro(price)), p.name);
+    const planned = plan.stops.some(s => s.row === p.row || (s.category === 'Tank&Rast' && distanceKm(s.lat, s.lng, p.lat, p.lng) < 0.15));
+    const saving = reference > price ? difference(price, reference) + ' als an deinen Stopps' : '';
+    button.type = 'button';
+    button.disabled = planned;
+    text.append(element('small', '', [p.note, 'nach ' + durationText(p.at), p.detour === null ? 'Umweg nicht geprüft' : p.detour >= 60 ? 'Umweg ' + durationText(p.detour) : 'kaum Umweg', saving,
+      'Stand ' + clock(p.station.at) + ' Uhr'].filter(Boolean).join(', ')));
+    button.append(pictogram(p.category), text, element('strong', '', planned ? 'Geplant' : 'Einplanen'));
+    button.addEventListener('click', () => {
+      extras.set(p.row, p);
+      prices.set(p.row, p.station);
+      if (p.detour !== null) (plan.detours[plan.index] ??= new Map()).set(p.row, p.detour);
+      pin(p, true);
+    });
+    return button;
+  }));
 }
 
 function closeNear() {
@@ -518,6 +713,7 @@ function initFuel() {
     if (current) openNear(current, 'deinen Standort');
     else { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); }
   });
+  $('planFuelButton').addEventListener('click', findCheapest);
   $('fuelRadius').addEventListener('change', drawNear);
   $('fuelMore').addEventListener('click', () => { near.all = true; drawNear(); });
   $('fuelNearForm').addEventListener('submit', e => e.preventDefault());
@@ -526,11 +722,12 @@ function initFuel() {
 
 // ---------- Kategorien ----------
 function drawCategories() {
-  $('categories').replaceChildren(...['Alle', ...settings.categories].map(name => {
+  $('categories').replaceChildren(...['Alle', FAVORITES, ...settings.categories].map(name => {
     const chip = element('button', 'chip');
     chip.type = 'button';
     chip.setAttribute('aria-pressed', name === category);
-    if (name !== 'Alle') chip.append(pictogram(name));
+    if (name === FAVORITES) chip.append(starPictogram());
+    else if (name !== 'Alle') chip.append(pictogram(name));
     chip.append(name);
     chip.addEventListener('click', () => {
       category = name;
@@ -551,6 +748,7 @@ function initMap() {
   routeLayer = L.layerGroup().addTo(map);
   markerLayer = L.markerClusterGroup({ maxClusterRadius: 48, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
   const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
+  $('mapView').addEventListener('change', e => { localStorage.setItem('haltefinder.map', e.target.value); drawMarkers(); });
   map.on('zoomend', size);
   size();
 }
@@ -574,22 +772,39 @@ function popup(p) {
   edit.addEventListener('click', () => withLogin(() => openPlace(p)));
   box.append(element('h3', '', p.name), element('span', '', p.category));
   if (p.note) box.append(element('span', '', p.note));
-  box.append(navLink(p), edit);
+  box.append(stopActions(p));
+  if (!p.station) box.append(edit);
   const content = element('div');
   content.style.display = 'contents';
   content.append(box);
   return content;
 }
 
+const markerIcon = p => L.divIcon({ className: 'marker' + (favorites.has(p.row) ? ' favorite' : ''), html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
+
+// Was die Karte zeigt; Suche und Planung bleiben davon unberührt.
+const MAP_VIEWS = { all: 'Alle Orte', nofuel: 'Ohne Tankstellen', stops: 'Nur Stopps', route: 'Nur Strecke' };
+
+/** Stopps und Strecke gibt es nur mit einem Plan; ohne ihn gilt „Alle Orte“, die Wahl bleibt aber gemerkt. */
+function mapView() {
+  const wanted = localStorage.getItem('haltefinder.map'), keys = Object.keys(MAP_VIEWS).slice(0, plan ? 4 : 2), select = $('mapView');
+  if (select.options.length !== keys.length) select.replaceChildren(...keys.map(key => new Option(MAP_VIEWS[key], key)));
+  select.hidden = !user;
+  select.value = keys.includes(wanted) ? wanted : 'all';
+  return select.value;
+}
+
 function drawMarkers() {
-  const items = plan?.places || visibleStops().filter(p => category === 'Alle' || p.category === category);
+  const view = mapView();
+  const items = view === 'stops' ? plan.stops || [] : view === 'route' ? [] : (plan?.places || chosenStops()).filter(p => view === 'all' || !hasFuel(p));
   if (!map) return;
-  $('mapCount').textContent = !user ? 'Nicht angemeldet' : items.length + (plan?.places ? ' Orte an der Strecke' : ' Orte');
+  $('mapCount').textContent = !user ? 'Nicht angemeldet' : view === 'route' ? 'Nur Strecke' : view === 'stops' ? items.length + (items.length === 1 ? ' Stopp' : ' Stopps') : items.length + (items.length === 1 ? ' Ort' : ' Orte') + (plan?.places ? ' an der Strecke' : '');
   const marker = (p, icon, options) => L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, ...options }).bindPopup(() => popup(p));
-  const chosen = plan?.stops || [], rows = new Set(chosen.map(p => p.row));
+  const chosen = view === 'route' ? [] : plan?.stops || [], rows = new Set(chosen.map(p => p.row));
   markerLayer.clearLayers();
-  markerLayer.addLayers(items.filter(p => !rows.has(p.row))
-    .map(p => marker(p, L.divIcon({ className: 'marker', html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] }))));
+  markers.clear();
+  for (const p of items) if (!rows.has(p.row)) markers.set(p.row, marker(p, markerIcon(p)));
+  markerLayer.addLayers([...markers.values()]);
   routeLayer.clearLayers();
   if (!plan) return;
   const line = plan.routes[plan.index].points;
@@ -694,7 +909,7 @@ async function join(event) {
 }
 
 // ---------- Persönliche Einstellungen ----------
-const visibleStops = () => stops.filter(s => settings.categories.includes(s.category));
+const visibleStops = () => stops.filter(s => settings.categories.includes(s.category) || favorites.has(s.row));
 
 function applyTheme() {
   const theme = settings.theme === 'auto' ? (darkMode.matches ? 'dark' : 'light') : settings.theme;
@@ -705,7 +920,7 @@ function applySettings(next) {
   settings = { ...DEFAULTS, ...next };
   localStorage.setItem('haltefinder.settings', JSON.stringify(settings));
   localStorage.setItem('haltefinder.theme', settings.theme);
-  if (!settings.categories.includes(category)) category = 'Alle';
+  if (category !== FAVORITES && !settings.categories.includes(category)) category = 'Alle';
   applyTheme();
   drawCategories();
   showFuelButton();

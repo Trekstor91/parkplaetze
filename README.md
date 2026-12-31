@@ -69,8 +69,11 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 
 1. Route und Alternativen vom Routendienst holen. Ziele stehen in `PLACES` in `js/plan.js`.
 2. Orte an der Route: Rastplätze (`oneSided`) bis 400 m daneben und nur rechts der Fahrbahn, Orte an Ausfahrten bis 3 km und höchstens 10 Minuten Umweg.
-3. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
+3. Favoriten an der Strecke werden bevorzugt (`FAVORITE_BONUS`). Fest eingeplante sind immer dabei, die übrigen Stopps verteilen sich darum.
+4. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
    Unter allen Kombinationen gewinnt die mit gleichmäßigen Etappen, guter Ausstattung (`PENALTY`) und wenig Umweg.
+
+Die Auswahl auf der Karte (alle Orte, ohne Tankstellen, nur Stopps, nur Strecke) ändert nur die Anzeige und bleibt auf dem Handy gemerkt.
 
 ## Spritpreise
 
@@ -79,13 +82,14 @@ Preise für Tank&Rast und „Günstig tanken in der Nähe“ kommen von [Tankerk
 - Eine angemeldete Person beantragt den kostenlosen Schlüssel unter <https://onboarding.tankerkoenig.de/> und trägt ihn in den Einstellungen der App ein.
   Er steht nur in der Datenbank. **Nie ins Repository schreiben**, das verbieten die Nutzungsbedingungen.
 - Erlaubt ist eine Anfrage pro Minute (`FUEL_PAUSE`), und nur, wenn jemand sucht oder plant. Preise gelten 5 Minuten für alle Personen (`FUEL_FRESH`).
+- „Günstigste Tankstelle“ im Streckenplaner fragt auf Knopfdruck nacheinander die Umgebung der geplanten Stopps ab (25 km), behält Tankstellen bis 3 km neben der Route und misst den Umweg.
 - Die passende Tankstelle findet `matchStation()` über Lage, Himmelsrichtung und Name; die Zuordnung wird nach 30 Tagen erneuert.
 - Tankerkönig erhält vom Server den auf etwa 1 km gerundeten Standort oder die Koordinaten des Ortes, keine Angaben zur Person.
 
 ## Daten
 
 - Orte sehen, suchen, hinzufügen und ändern geht nur mit Anmeldung. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
-- Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung, Kraftstoff) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
+- Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung, Kraftstoff) und Favoriten hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
 - Bei jeder Suche und bei einer Planung ab „Mein Standort“ geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
 

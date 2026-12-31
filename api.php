@@ -13,7 +13,7 @@ const CONFIG = __DIR__ . '/config.php';
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
-const SCHEMA = 11; // Stand der Datenbank, siehe upgrade()
+const SCHEMA = 12; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
@@ -36,6 +36,7 @@ const TABLES = [
     // Tankstelle zu einem Ort; station leer: keine gefunden
     'CREATE TABLE IF NOT EXISTS haltefinder_stations (id VARCHAR(40) PRIMARY KEY, station VARCHAR(40) NOT NULL, label VARCHAR(200) NOT NULL,
         lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, at INT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS haltefinder_favorites (user_id VARCHAR(100) NOT NULL, place_id VARCHAR(40) NOT NULL, PRIMARY KEY (user_id, place_id))',
 ];
 const TABLE_OPTIONS = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin';
 
@@ -98,7 +99,7 @@ function upgrade(PDO $db): void {
         $version = (int) (run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn() ?: 1);
         if ($version < SCHEMA) {
             $db->beginTransaction();
-            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509, 9 => 613, 10 => 644][$version]); // höchste Nummer, die die alte Version kannte
+            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509, 9 => 613, 10 => 644, 11 => 644][$version]); // höchste Nummer, die die alte Version kannte
             refreshStops($db);
             // Doppelte Orte aus dem Original; von Personen geänderte bleiben
             $db->exec("DELETE FROM haltefinder_places WHERE id IN ('196', '197', '219', '220') AND changed_by IS NULL");
@@ -325,6 +326,20 @@ function allStops(PDO $db): array {
         run($db, 'SELECT id AS `row`, name, category, list, note, lat, lng, one_sided AS oneSided FROM haltefinder_places ORDER BY position')->fetchAll());
 }
 
+function favorites(PDO $db, array $user): array {
+    return run($db, 'SELECT f.place_id FROM haltefinder_favorites f JOIN haltefinder_places p ON p.id = f.place_id WHERE f.user_id = ? ORDER BY p.position',
+        [$user['id']])->fetchAll(PDO::FETCH_COLUMN);
+}
+
+function setFavorite(PDO $db, array $user, $id, bool $on): array {
+    $id = is_string($id) ? $id : '';
+    if ($on) {
+        if (!run($db, 'SELECT 1 FROM haltefinder_places WHERE id = ?', [$id])->fetchColumn()) throw new ApiError('Dieser Ort wurde nicht gefunden.', 404);
+        run($db, 'INSERT IGNORE INTO haltefinder_favorites (user_id, place_id) VALUES (?, ?)', [$user['id'], $id]);
+    } else run($db, 'DELETE FROM haltefinder_favorites WHERE user_id = ? AND place_id = ?', [$user['id'], $id]);
+    return favorites($db, $user);
+}
+
 function cleanPlace(array $in): array {
     $name = text($in['name'] ?? null, 200);
     $category = $in['category'] ?? null;
@@ -402,8 +417,12 @@ function meters(float $a, float $b, float $c, float $d): float {
     return hypot(($a - $c) * 110574, ($b - $d) * 111320 * cos(deg2rad($a)));
 }
 
-/** Alle Tankstellen im Umkreis von 25 km; merkt sich dabei Preis und Tankstelle der eigenen Orte. */
+const FUEL_AREA = 'near|%.2F|%.2F';
+
+/** Alle Tankstellen im Umkreis von 25 km um den gerundeten Punkt; merkt sich dabei Preis und Tankstelle der eigenen Orte. */
 function fuelAround(PDO $db, string $key, float $lat, float $lng): array {
+    $lat = round($lat, 2);
+    $lng = round($lng, 2);
     $data = fuelFetch('list', ['lat' => $lat, 'lng' => $lng, 'rad' => 25, 'sort' => 'dist', 'type' => 'all', 'apikey' => $key]);
     $now = time();
     $stations = [];
@@ -423,6 +442,7 @@ function fuelAround(PDO $db, string $key, float $lat, float $lng): array {
                 [$p['id'], $s['id'] ?? '', $s ? stationLabel($s) : '', $p['lat'], $p['lng'], $now]);
             if ($s) fuelStore($db, 'price|' . $s['id'], json_encode(['open' => $s['open']] + fuelAmounts($s)), $now);
         }
+        fuelStore($db, sprintf(FUEL_AREA, $lat, $lng), json_encode($stations, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $now);
         $db->commit();
     } catch (Throwable $e) {
         $db->rollBack();
@@ -509,15 +529,11 @@ function fuelNear(PDO $db, $lat, $lng): array {
     if ((!is_int($lat) && !is_float($lat)) || (!is_int($lng) && !is_float($lng)) || abs($lat) > 90 || abs($lng) > 180) throw new ApiError('Der Standort fehlt.', 422);
     $key = fuelKey($db);
     if ($key === '') throw new ApiError('Für Spritpreise fehlt der Schlüssel von Tankerkönig. Trage ihn in den Einstellungen ein.', 409);
-    $lat = round($lat, 2);
-    $lng = round($lng, 2);
-    $id = sprintf('near|%.2F|%.2F', $lat, $lng);
+    $id = sprintf(FUEL_AREA, round($lat, 2), round($lng, 2));
     $known = run($db, 'SELECT data, at FROM haltefinder_fuel WHERE id = ? AND at >= ?', [$id, time() - FUEL_FRESH])->fetch();
     if ($known) return ['stations' => json_decode($known['data'], true), 'at' => (int) $known['at'], 'wait' => 0];
     if (!fuelTurn($db)) return ['stations' => null, 'wait' => fuelWait($db)];
-    $stations = fuelAround($db, $key, $lat, $lng);
-    fuelStore($db, $id, json_encode($stations, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), time());
-    return ['stations' => $stations, 'at' => time(), 'wait' => 0];
+    return ['stations' => fuelAround($db, $key, (float) $lat, (float) $lng), 'at' => time(), 'wait' => 0];
 }
 
 /** Prüft den Schlüssel mit einer kleinen Anfrage und speichert ihn; leer entfernt ihn. Er verlässt den Server nur Richtung Tankerkönig. */
@@ -571,9 +587,10 @@ function handle(): array {
         return account(null);
     }
     $user = currentUser($db, $config['secret']);
-    if ($action === 'load') return ($user ? ['stops' => allStops($db), 'fuel' => fuelKey($db) !== ''] : []) + account($user); // Orte nur für Angemeldete
+    if ($action === 'load') return ($user ? ['stops' => allStops($db), 'favorites' => favorites($db, $user), 'fuel' => fuelKey($db) !== ''] : []) + account($user); // Orte nur für Angemeldete
     if (!$user) throw new ApiError('Bitte zuerst anmelden.', 401);
     if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
+    if ($action === 'favorite') return ['favorites' => setFavorite($db, $user, $input['row'] ?? null, ($input['on'] ?? null) === true)];
     if ($action === 'settings') return ['settings' => saveSettings($db, $user, $input['settings'] ?? null)];
     if ($action === 'fuel') return fuelPrices($db, $input['rows'] ?? null);
     if ($action === 'fuel-near') return fuelNear($db, $input['lat'] ?? null, $input['lng'] ?? null);

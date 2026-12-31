@@ -21,4 +21,13 @@ export function nearbyStations(stations, point, fuel, radiusKm) {
     .sort((a, b) => (a.price === null) - (b.price === null) || (a.price ?? 0) - (b.price ?? 0) || a.km - b.km);
 }
 
+/** Tankstellen als Orte für den Streckenplaner: nur offene mit Preis. */
+export const stationPlaces = (stations, fuel, at) => stations.filter(s => s.open && Number.isFinite(s[fuel]))
+  .map(s => ({ row: 'tank-' + s.id, name: stationName(s), category: 'Tank&Rast', note: [s.street, s.place].filter(Boolean).join(', '), lat: s.lat, lng: s.lng, oneSided: false,
+    station: { station: stationName(s), open: true, e5: s.e5, e10: s.e10, diesel: s.diesel, at } }));
+
+/** Die günstigsten zuerst, bei gleichem Preis die mit dem kleineren Umweg. */
+export const cheapest = (places, fuel, count = 3) => [...places]
+  .sort((a, b) => a.station[fuel] - b.station[fuel] || (a.detour ?? Infinity) - (b.detour ?? Infinity) || a.at - b.at).slice(0, count);
+
 export const stationName = s => (s.brand && !s.name.toLowerCase().includes(s.brand.toLowerCase()) ? s.brand + ', ' : '') + (s.name || 'Tankstelle');
