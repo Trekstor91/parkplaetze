@@ -143,6 +143,8 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .price { margin: 10px 0 0 56px; }
 .price strong { font-size: 1.35rem; font-weight: 800; }
 .price small { display: block; }
+.price-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.price .refresh { display: grid; flex: none; place-items: center; width: 52px; border: 2px solid #fff; border-radius: 8px; background: var(--sign-deep); }
 .price button { min-height: 48px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; line-height: 1.2; text-align: left; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
 .board-source { padding-top: 12px; border-top: 2px solid #ffffff59; font-size: .85rem; }
 .board-source a { color: inherit; }
