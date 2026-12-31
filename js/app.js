@@ -30,7 +30,8 @@ const STYLES = {
 const FAVORITES = 'Favoriten', OTHERS = 'Favoriten anderer'; // Filter neben den Kategorien
 const STAR = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z';
 
-let stops = [], snapshot = '', user = null, category = 'Alle';
+let stops = [], version = '', snapshot = '', loaded = false, // version: Stand der Orte auf dem Server; loaded: Server hat schon geantwortet
+   user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
 let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
 let notes = {}, shared = [], people = []; // eigene Kommentare; Favoriten anderer: { row, user, note }; Namen der anderen
@@ -83,10 +84,10 @@ function toast(text) {
 }
 
 // ---------- Server ----------
-async function api(body) {
+async function api(body, query = '') {
   let response;
   try {
-    response = await fetch('api.php', { cache: 'no-store', signal: AbortSignal.timeout(15000),
+    response = await fetch('api.php' + query, { cache: 'no-store', signal: AbortSignal.timeout(15000),
       ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
   } catch { throw Object.assign(new Error('Keine Verbindung zum Server. Bitte erneut versuchen.'), { offline: true }); }
   const data = await response.json().catch(() => null);
@@ -97,7 +98,7 @@ async function api(body) {
 async function loadStops() {
   const id = ++loadId;
   let data;
-  try { data = await api(); } catch (e) {
+  try { data = await api(null, version && '?stops=' + version); } catch (e) {
     if (id !== loadId || (e.offline && useSaved())) return;
     throw e;
   }
@@ -115,29 +116,29 @@ async function loadStops() {
   showFuelButton();
   people = data.people;
   if ($('settingsDialog').open) fillSettings();
-  showData(data);
+  loaded = true;
+  if (data.stops || data.version === version) showData({ stops, ...data });
   saveData();
   askReset(data.reset);
 }
 
 /** Übernimmt Orte und Favoriten und zeichnet nur, wenn sich etwas geändert hat. */
 function showData(data) {
-  const next = JSON.stringify([data.stops, data.favorites, data.notes, data.shared]);
+  const next = JSON.stringify([data.version, [...data.favorites].sort(), data.notes, data.shared]);
   if (next === snapshot) return;
   const first = !snapshot;
   snapshot = next;
-  stops = data.stops;
+  ({ stops, notes, shared, version = '' } = data);
   favorites = new Set(data.favorites);
-  ({ notes, shared } = data);
   drawCategories();
-  if (plan) choosePlan();
+  if (plan) refreshPlan();
   else drawMarkers();
   if (first && !plan) fitMap();
   if ($('status').textContent === SIGNED_OUT) setStatus(planning ? planPrompt() : current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
 }
 
 // ---------- Ohne Netz ----------
-const saveData = () => remember('data', { user, stops, favorites: [...favorites], notes, shared });
+const saveData = () => remember('data', { user, version, stops, favorites: [...favorites], notes, shared });
 
 function showOffline(at) {
   offlineSince = at;
@@ -156,14 +157,22 @@ function startOffline() {
   worker.register('sw.js').catch(e => console.warn(e));
 }
 
+/** Zeigt sofort die gemerkten Orte; der Server bestätigt oder ersetzt sie danach. */
+function showSaved() {
+  const data = recall('data');
+  if (!data || user) return;
+  user = data.user;
+  showData(data);
+}
+
 /** Zeigt ohne Netz die zuletzt geladenen Orte; false, wenn es keine gibt. */
 function useSaved() {
   const data = recall('data');
   if (!data) return false;
   showOffline(data.at);
-  if (!user) {
-    user = data.user;
-    showData(data);
+  showSaved();
+  if (!loaded && !plan) {
+    loaded = true;
     // Der Plan der laufenden Fahrt ist unterwegs wichtiger als die Suche, die ohne Netz nicht geht.
     if (planning) restorePlan();
     else if (recall('plan')?.at > Date.now() - 86400000) setMode(true);
@@ -176,6 +185,8 @@ function restorePlan() {
   const saved = recall('plan');
   if (!user || !saved || saved.fromName !== $('planFrom').value || saved.toName !== $('planTo').value) return false;
   plan = unpackPlan(saved);
+  plan.start ??= saved.at;
+  $('planStart').value = '';
   pins = new Set(saved.pins);
   extras.clear();
   for (const p of saved.extras) extras.set(p.row, p);
@@ -205,7 +216,7 @@ function signedOut() {
   closeNear();
   showFuelButton();
   stops = [];
-  snapshot = '';
+  version = snapshot = '';
   map?.closePopup();
   clearBoard();
   setStatus(SIGNED_OUT);
@@ -340,7 +351,11 @@ const planPrompt = () => ($('planTo').value ? 'Bereit zum Planen.' : 'Wähle ein
 
 function planChanged(event) {
   localStorage.setItem('haltefinder.plan', JSON.stringify({ from: $('planFrom').value, to: $('planTo').value, strategy: $('planStrategy').value, pause: $('planPause').value }));
-  if ([$('planStart'), $('planPause')].includes(event?.target)) { if (plan?.stops) renderPlan(); return; }
+  if ([$('planStart'), $('planPause')].includes(event?.target)) {
+    if (plan?.stops && event.target.value === '') plan.start = Date.now();
+    if (plan?.stops) renderPlan();
+    return;
+  }
   if (event?.target === $('planStrategy')) { if (plan) choosePlan(); return; }
   searchId = 0;
   clearPins();
@@ -369,7 +384,7 @@ async function makePlan() {
   try {
     const routes = await fetchRoutePlans(from, to, fromName === HERE ? heading : null);
     if (id !== searchId) return;
-    plan = { from, to, fromName, toName, routes, index: 0, detours: routes.map(() => null) };
+    plan = { from, to, fromName, toName, start: Date.now(), routes, index: 0, detours: routes.map(() => null) };
     await showRoute(0);
     if (id === searchId) showBoard();
   } catch (e) {
@@ -387,7 +402,6 @@ async function showRoute(index) {
   own.index = index;
   if (!own.detours[index]) {
     setStatus('Stopps werden ausgewählt …');
-    await new Promise(r => setTimeout(r, 1000)); // höchstens eine Anfrage pro Sekunde
     const detours = await fetchDetours(own.from, own.to, placesOnRoute([...stops, ...extras.values()], route), route).catch(e => { console.warn(e); return null; });
     if (plan !== own) return;
     own.detours[index] = detours;
@@ -399,18 +413,37 @@ async function showRoute(index) {
 
 const onRoute = places => placesOnRoute(places, plan.routes[plan.index], plan.detours[plan.index] || undefined);
 
-function choosePlan() {
+const planPlaces = list => onRoute([...list, ...extras.values()].map(p => ({ ...p, favorite: favorites.has(p.row), fixed: pins.has(p.row) })));
+
+function chosenPlaces() {
   const chosen = new Set(chosenStops());
-  const places = onRoute([...stops.filter(p => chosen.has(p) || pins.has(p.row)), ...extras.values()].map(p => ({ ...p, favorite: favorites.has(p.row), fixed: pins.has(p.row) })));
+  return planPlaces(stops.filter(p => chosen.has(p) || pins.has(p.row)));
+}
+
+/** Verteilt die Stopps neu. */
+function choosePlan() {
+  const places = chosenPlaces();
   plan.at = null; // neu berechnet, nicht mehr der gemerkte
   Object.assign(plan, { places }, planStops(places, plan.routes[plan.index].seconds, strategy()));
   renderPlan();
 }
 
+/** Übernimmt geänderte Daten; die gewählten Stopps bleiben, solange es sie noch an der Strecke gibt. */
+function refreshPlan() {
+  if (!plan.stops) return; // wird gerade berechnet
+  const rows = new Set(plan.stops.map(p => p.row)), known = new Map(planPlaces(stops.filter(p => rows.has(p.row))).map(p => [p.row, p]));
+  if (known.size < rows.size) { choosePlan(); return; }
+  plan.places = chosenPlaces();
+  plan.stops = [...known.values()];
+  renderPlan();
+}
+
+const planStart = () => Number($('planStart').value) || plan.start; // „Jetzt“ ist der Moment der Planung
+
 function renderPlan() {
   const route = plan.routes[plan.index], parts = legs(plan.stops, route.seconds), n = plan.stops.length;
   const km = meters => Math.round(meters / 1000) + ' km';
-  const start = Number($('planStart').value) || Date.now(), times = arrivals(parts, start, n ? Number($('planPause').value) * 60 : 0);
+  const times = arrivals(parts, planStart(), n ? Number($('planPause').value) * 60 : 0);
   const text = [km(route.meters) + ', ' + durationText(route.seconds) + ' reine Fahrzeit.'];
   if (n) text.push((n === 1 ? '1\u00a0Stopp' : n + '\u00a0Stopps') + ', längste Etappe ' + durationText(Math.max(...parts)).replace(/\.$/, '') + '.');
   text.push('Ankunft ' + whenText(times.at(-1)) + (n ? ' mit Pausen.' : '.'));
@@ -437,22 +470,25 @@ function renderPlan() {
     item.append(element('small', '', 'Ankunft ' + whenText(times[i])));
     return item;
   };
-  $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(i, 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
+  const marked = favoritesOnRoute();
+  $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(i, 'zum ' + (i + 1) + '. Stopp'), planStop(s, i, marked)]),
     leg(n, plan.toName));
   loadPrices(plan.stops);
-  renderPlanFavorites();
+  renderPlanFavorites(marked);
   renderPlanFuel();
 
   $('planShare').hidden = false;
-  if (!plan.at) remember('plan', packPlan(plan, { pins: [...pins], extras: [...extras.values()], strategy: $('planStrategy').value }));
+  if (!plan.at) remember('plan', packPlan(plan, { pins: [...pins], extras: [...extras.values()], strategy: $('planStrategy').value, start: planStart() }));
   $('planGoogle').hidden = settings.navigation !== 'google';
   $('planGoogle').href = googleRoute(plan.fromName === HERE ? null : plan.from, plan.to, plan.stops);
   drawMarkers();
 }
 
+const favoritesOnRoute = () => onRoute(stops.filter(p => favorites.has(p.row)));
+
 /** Favoriten an der Strecke, die noch kein Stopp sind; Antippen plant sie fest ein. */
-function renderPlanFavorites() {
-  const used = new Set(plan.stops.map(p => p.row)), list = onRoute(stops.filter(p => favorites.has(p.row) && !used.has(p.row)));
+function renderPlanFavorites(marked) {
+  const used = new Set(plan.stops.map(p => p.row)), list = marked.filter(p => !used.has(p.row));
   $('planFavorites').hidden = !list.length;
   $('planFavoritesList').replaceChildren(...list.map(p => {
     const button = element('button', 'other'), text = element('span', '', p.name);
@@ -487,7 +523,7 @@ function pin(place, on) {
 
 async function sharePlan() {
   const parts = legs(plan.stops, plan.routes[plan.index].seconds), here = plan.fromName === HERE;
-  const times = arrivals(parts, Number($('planStart').value) || Date.now(), Number($('planPause').value) * 60);
+  const times = arrivals(parts, planStart(), Number($('planPause').value) * 60);
   const text = planText(here ? '' : plan.fromName, plan.toName, plan.stops, times), url = googleRoute(here ? null : plan.from, plan.to, plan.stops);
   if (navigator.share) await navigator.share({ title: 'Fahrt nach ' + plan.toName, text, url }).catch(() => {});
   else await navigator.clipboard.writeText(text + '\n' + url).then(() => toast('Plan kopiert'), () => toast('Teilen klappt in diesem Browser nicht.'));
@@ -503,7 +539,7 @@ function fillStart() {
   $('planStart').value = chosen >= first ? chosen : '';
 }
 
-function planStop(s, index) {
+function planStop(s, index, marked) {
   const item = element('li', 'stop'), head = element('div', 'stop-head');
   head.append(pictogram(s.category), element('h3', '', s.name), element('span'), element('span', 'about', s.category));
   if (s.note) head.append(element('span', 'note', s.note));
@@ -521,13 +557,12 @@ function planStop(s, index) {
   const more = element('details');
   more.append(element('summary', '', 'Anderen Stopp wählen'), element('div', 'others'));
   item.append(more);
-  fillOthers(item, s, index);
+  fillOthers(item, s, index, marked);
   return item;
 }
 
 /** Auswahl unter „Anderen Stopp wählen“: Favoriten zuerst, mit Stern. */
-function fillOthers(item, s, index) {
-  const marked = onRoute(stops.filter(p => favorites.has(p.row)));
+function fillOthers(item, s, index, marked) {
   const others = alternatives(plan.places, plan.stops, index, plan.routes[plan.index].seconds, strategy(), marked);
   item.querySelector('details').hidden = !others.length;
   item.querySelector('.others').replaceChildren(...others.map(p => {
@@ -653,8 +688,9 @@ function showFavorite(p) {
   document.querySelectorAll('[data-notes]').forEach(box => { if (box.dataset.notes === p.row) fillNotes(box, p); });
   markers.get(p.row)?.setIcon(markerIcon(p));
   if (!plan?.stops) return;
-  renderPlanFavorites();
-  $('results').querySelectorAll('.stop').forEach((item, i) => fillOthers(item, plan.stops[i], i));
+  const marked = favoritesOnRoute();
+  renderPlanFavorites(marked);
+  $('results').querySelectorAll('.stop').forEach((item, i) => fillOthers(item, plan.stops[i], i, marked));
 }
 
 /** Zeigt den Stern sofort und nimmt ihn zurück, wenn der Server nicht speichert. */
@@ -783,7 +819,6 @@ async function findCheapest() {
       }
       if (!active()) return;
       const near = placesOnRoute(stationPlaces(answer.stations, fuel, answer.at), route);
-      await pause(1); // höchstens eine Routenanfrage pro Sekunde
       const detours = near.length ? await fetchDetours(own.from, own.to, near, route).catch(e => { console.warn(e); return undefined; }) : undefined;
       if (!active()) return;
       const known = new Map([...search.found, ...placesOnRoute(near, route, detours)].map(p => [p.row, p]));
@@ -984,7 +1019,12 @@ function popup(p) {
   return content;
 }
 
-const markerIcon = p => L.divIcon({ className: 'marker' + (favorites.has(p.row) ? ' favorite' : ''), html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
+const icons = new Map(); // ein Schild je Kategorie, einmal mit und einmal ohne Stern
+function markerIcon(p) {
+  const favorite = favorites.has(p.row), key = p.category + favorite;
+  if (!icons.has(key)) icons.set(key, L.divIcon({ className: 'marker' + (favorite ? ' favorite' : ''), html: pictogram(p.category).outerHTML, iconSize: [30, 30], popupAnchor: [0, -12] }));
+  return icons.get(key);
+}
 
 // Was die Karte zeigt; Suche und Planung bleiben davon unberührt.
 const MAP_VIEWS = { all: 'Alle Orte', nofuel: 'Ohne Tankstellen', stops: 'Nur Stopps', route: 'Nur Strecke' };
@@ -1121,6 +1161,7 @@ function applyTheme() {
 }
 
 function applySettings(next) {
+  const before = String(settings.categories);
   settings = { ...DEFAULTS, ...next };
   localStorage.setItem('haltefinder.settings', JSON.stringify(settings));
   localStorage.setItem('haltefinder.theme', settings.theme);
@@ -1128,7 +1169,7 @@ function applySettings(next) {
   applyTheme();
   drawCategories();
   showFuelButton();
-  if (plan) choosePlan();
+  if (plan?.stops) (before === String(settings.categories) ? refreshPlan : choosePlan)();
   else drawMarkers();
 }
 
@@ -1403,10 +1444,12 @@ async function savePlace(event) {
     $('placeDialog').close();
     toast('Gespeichert: ' + stop.name);
     map?.closePopup();
+    loadId++; // ein gerade laufendes Laden kennt die Änderung noch nicht
+    version = '';
     const known = stops.some(s => s.row === stop.row);
     stops = known ? stops.map(s => (s.row === stop.row ? stop : s)) : [...stops, stop];
     saveData();
-    if (plan) choosePlan();
+    if (plan) refreshPlan();
     else drawMarkers();
   } catch (e) {
     message.textContent = e.message;
@@ -1425,6 +1468,7 @@ async function deletePlace() {
     loadId++;
     $('placeDialog').close();
     map?.closePopup();
+    version = '';
     stops = stops.filter(s => s.row !== row);
     favorites.delete(row);
     delete notes[row];
@@ -1432,7 +1476,7 @@ async function deletePlace() {
     unpin(row);
     saveData();
     drawCategories();
-    if (plan) choosePlan();
+    if (plan) refreshPlan();
     else {
       drawMarkers();
       $('results').querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === row) b.closest('.stop')?.remove(); });
@@ -1473,6 +1517,7 @@ async function start() {
   // Änderungen anderer Geräte übernehmen, sobald die App wieder in den Vordergrund kommt.
   document.addEventListener('visibilitychange', () => { if (document.hidden) return; fillStart(); loadStops().catch(() => {}); });
   startGPS();
+  showSaved();
   try {
     await loadStops();
     openInvite();

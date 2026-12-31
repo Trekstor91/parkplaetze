@@ -8,7 +8,7 @@ const FILES = ['./', 'css/style.css', 'js/app.js', 'js/fuel.js', 'js/offline.js'
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
+  e.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))));
 });
 
 self.addEventListener('activate', e => {

@@ -40,6 +40,15 @@ export const NAVIGATION = {
   waze: { name: 'Waze', url: p => 'https://waze.com/ul?ll=' + p + '&navigate=yes' },
 };
 
+let nextRequest = 0;
+/** fetch für den Routendienst: höchstens eine Anfrage pro Sekunde, gezählt ab dem Beginn der letzten. */
+export async function politeFetch(url, options) {
+  const now = Date.now(), start = Math.max(now, nextRequest);
+  nextRequest = start + 1000;
+  if (start > now) await new Promise(r => setTimeout(r, start - now));
+  return fetch(url, options);
+}
+
 export async function table(coordinates, query, fetchFn) {
   const points = coordinates.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
   const response = await fetchFn(ROUTER + points + '?annotations=duration,distance' + query, { signal: AbortSignal.timeout(15000) });
@@ -54,7 +63,7 @@ export async function table(coordinates, query, fetchFn) {
  * Mit Fahrtrichtung kommt wrongSide dazu: Der Standort geht doppelt ein, auf der eigenen und auf der Gegenfahrbahn.
  * Liegt ein Rastplatz drüben, ist der Hinweg (Wenden an der nächsten Ausfahrt) länger als der Weg von dort zurück.
  */
-export async function fetchRoutes(lat, lng, places, heading, fetchFn = fetch) {
+export async function fetchRoutes(lat, lng, places, heading, fetchFn = politeFetch) {
   const here = { lat, lng };
   if (Number.isFinite(heading)) {
     const h = Math.round(heading) % 360, none = ';'.repeat(places.length);

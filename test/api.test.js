@@ -369,3 +369,30 @@ test('Durchprobieren der PIN wird je Benutzer gebremst', async () => {
   assert.equal(codes.at(-1), 429);
   assert.equal((await login('Dora', '4711')).status, 429);
 });
+
+test('Orte kommen nur, wenn das Handy sie noch nicht kennt', async () => {
+  const load = async (query, headers = {}) => { const r = await fetch(url + query, { headers: { Cookie: cookie, ...headers } }); return { data: await r.json(), encoding: r.headers.get('content-encoding') }; };
+  const { data, encoding } = await load('', { 'Accept-Encoding': 'gzip' });
+  assert.equal(encoding, 'gzip');
+  assert.equal((await load('', { 'Accept-Encoding': 'identity' })).encoding, null);
+  assert.match(data.version, /^[0-9a-f]{16}$/);
+  const { stops, ...rest } = data;
+  assert.deepEqual((await load('?stops=' + data.version)).data, rest);
+  assert.ok((await load('?stops[]=x')).data.stops.length);
+  await post({ action: 'save', row: id(88), place });
+  const next = (await load('?stops=' + data.version)).data;
+  assert.equal(next.stops.length, stops.length + 1);
+  assert.notEqual(next.version, data.version);
+  await post({ action: 'delete', row: id(88) });
+  assert.equal((await load('')).data.version, data.version);
+  assert.equal((await fetch(url + '?stops=' + data.version).then(r => r.json())).version, undefined); // ohne Anmeldung nichts
+});
+
+test('eine selbst geänderte PIN macht einen offenen Link ungültig', async () => {
+  const invite = (await post({ action: 'invite' })).data.token;
+  const mine = (await post({ action: 'join', token: invite, name: 'Emil', pin: '4711' }, { Cookie: '' })).cookie.split(';')[0];
+  const { token } = (await post({ action: 'reset-link', user: 'Emil' })).data;
+  const changed = await post({ action: 'pin', pin: '4712' }, { Cookie: mine });
+  assert.equal(changed.status, 200);
+  assert.equal((await post({ action: 'reset', token, pin: '1234' }, { Cookie: '' })).status, 410);
+});

@@ -1,5 +1,5 @@
 // Streckenplaner: Orte an der Route finden und Stopps nach Fahrzeit oder Anzahl verteilen.
-import { table } from './search.js';
+import { politeFetch, table } from './search.js';
 
 export const PLACES = {
   'Gudensberg': { lat: 51.1768, lng: 9.3669 },
@@ -27,7 +27,7 @@ const PENALTY = { 'Tank&Rast': 0, 'Raststätte mit WC': 2, 'Schnellrestaurants':
 const FAVORITE_BONUS = 60; // Vorteil eines Favoriten in denselben Minuten
 
 /** Routen vom Start zum Ziel, die schnellste zuerst: { meters, seconds, roads, points, times }. */
-export async function fetchRoutePlans(from, to, heading, fetchFn = fetch) {
+export async function fetchRoutePlans(from, to, heading, fetchFn = politeFetch) {
   const points = [from, to].map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
   const load = async query => {
     const response = await fetchFn(ROUTER + points + '?overview=full&geometries=polyline&annotations=duration&steps=true&alternatives=true' + query,
@@ -69,6 +69,28 @@ function decode(text) {
   return points;
 }
 
+const PART = 32;
+const partsOf = new WeakMap(); // Punkte einer Route → Rahmen je 32 Abschnitte, um ferne Teile zu überspringen
+function boxes(points) {
+  let list = partsOf.get(points);
+  if (!list) {
+    list = [];
+    for (let from = 1; from < points.length; from += PART) {
+      const to = Math.min(points.length, from + PART), box = { from, to, south: 90, north: -90, west: 180, east: -180 };
+      for (let i = from - 1; i < to; i++) {
+        const [lat, lng] = points[i];
+        if (lat < box.south) box.south = lat;
+        if (lat > box.north) box.north = lat;
+        if (lng < box.west) box.west = lng;
+        if (lng > box.east) box.east = lng;
+      }
+      list.push(box);
+    }
+    partsOf.set(points, list);
+  }
+  return list;
+}
+
 /**
  * Orte an der Route in Fahrtreihenfolge, mit Fahrzeit ab Start (at) und Umweg.
  * Rastplätze an der Autobahn zählen nur rechts der Fahrbahn; links liegen sie auf der Gegenseite.
@@ -78,7 +100,8 @@ export function placesOnRoute(places, route, detours = new Map()) {
   for (const p of places) {
     const kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110574, limit = p.oneSided ? REST_AREA_METERS : EXIT_METERS;
     let best = null;
-    for (let i = 1; i < points.length; i++) {
+    const dLat = limit / ky, dLng = limit / kx;
+    for (const box of boxes(points)) if (p.lat > box.south - dLat && p.lat < box.north + dLat && p.lng > box.west - dLng && p.lng < box.east + dLng) for (let i = box.from; i < box.to; i++) {
       const ay = (points[i - 1][0] - p.lat) * ky, by = (points[i][0] - p.lat) * ky;
       if ((ay > limit && by > limit) || (ay < -limit && by < -limit)) continue;
       const ax = (points[i - 1][1] - p.lng) * kx, dx = (points[i][1] - p.lng) * kx - ax, dy = by - ay;
@@ -97,7 +120,7 @@ export function placesOnRoute(places, route, detours = new Map()) {
 }
 
 /** Echter Umweg in Sekunden für Orte an Ausfahrten, als Map Nummer → Sekunden. */
-export async function fetchDetours(from, to, places, route, fetchFn = fetch) {
+export async function fetchDetours(from, to, places, route, fetchFn = politeFetch) {
   const exits = places.filter(p => !p.oneSided).sort((a, b) => a.meters - b.meters).slice(0, TABLE_PLACES);
   if (!exits.length) return new Map();
   const { durations } = await table([from, to, ...exits], '', fetchFn);
