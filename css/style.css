@@ -52,6 +52,15 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 #map { height: 42svh; min-height: 200px; }
 .map-count { position: absolute; z-index: 500; top: 10px; right: 10px; padding: 5px 10px 3px; border-radius: 6px; background: var(--surface); font-size: .9rem; font-weight: 700; }
 
+/* Ansicht und Streckenplaner */
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 14px; padding: 4px; border-radius: 10px; background: var(--surface); }
+.modes button { min-height: 46px; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.modes button[aria-pressed=true] { background: var(--sign); color: #fff; }
+.planner { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 14px; }
+.planner label { grid-column: 1; grid-template-columns: 4.2rem 1fr; align-items: center; }
+.planner .button { grid-area: 1 / 2 / 3 / 3; display: grid; place-items: center; padding: 8px 12px; }
+.planner .wide { grid-column: 1 / -1; }
+
 /* Kategorien, zugleich Legende der Karte */
 .panel { padding: 0 16px calc(104px + env(safe-area-inset-bottom)); }
 .chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px; padding: 14px 16px; scrollbar-width: none; }
@@ -72,6 +81,11 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .far .marker svg { display: none; }
 .far .marker .pict { width: 14px; height: 14px; margin: 8px; }
 
+/* Bündel und geplante Stopps auf der Karte */
+.cluster span, .chosen span { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; font-size: 15px; font-weight: 800; }
+.cluster span { background: #fff; color: #17232c; box-shadow: 0 0 0 3px #00539f, 0 2px 6px 2px #0005; }
+.chosen span { border-radius: 8px; background: #ffcc00; color: #17232c; font-size: 20px; box-shadow: 0 0 0 2px #17232c, 0 2px 6px 2px #0006; }
+
 /* Die Schildertafel */
 .board { padding: 20px 18px 18px; border-radius: 14px; background: var(--sign); color: #fff; box-shadow: inset 0 0 0 4px var(--sign), inset 0 0 0 7px #fff; }
 .board h2 { font-size: 1.65rem; }
@@ -90,6 +104,21 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .stop .note { grid-column: 2 / -1; }
 .stop .air { grid-column: 2 / -1; }
 .stop .button { display: grid; place-items: center; margin-top: 12px; background: var(--sign-deep); border-color: #fff; color: #fff; }
+.leg { padding: 10px 0 10px 56px; border-top: 2px solid #ffffff59; font-weight: 600; }
+.leg + .stop { border-top: 0; padding-top: 2px; }
+.stop details { margin-top: 6px; }
+.stop summary { display: flex; align-items: center; min-height: 48px; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.stop summary::-webkit-details-marker { display: none; }
+.others { display: grid; gap: 8px; }
+.other { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--sign-deep); color: #fff; font: inherit; font-weight: 700; line-height: 1.25; text-align: left; cursor: pointer; }
+.stop .other .pict { width: 34px; height: 34px; }
+.stop .other .pict svg { width: 25px; height: 25px; }
+.other small { display: block; font-weight: 400; }
+.routes { display: grid; gap: 8px; margin-top: 14px; }
+.routes button { min-height: 56px; padding: 8px 14px; border: 2px solid #ffffff80; border-radius: 8px; background: none; color: #fff; font: inherit; font-weight: 700; line-height: 1.3; text-align: left; cursor: pointer; }
+.routes button span { display: block; font-weight: 400; }
+.routes button[aria-pressed=true] { border-color: var(--signal); background: var(--sign-deep); }
+#planGoogle { display: grid; place-items: center; margin: 6px 0 16px; border-color: #fff; background: #fff; color: #00488a; }
 .board-source { padding-top: 12px; border-top: 2px solid #ffffff59; font-size: .85rem; }
 .board-source a { color: inherit; }
 .board[aria-busy=true] ol { opacity: .4; }

@@ -1,6 +1,6 @@
 # Mein Haltefinder
 
-Rastplätze und Stopps unterwegs finden: Karte, die nächsten 5 Stopps in Fahrtrichtung, eigene Orte auf allen Geräten.
+Rastplätze und Stopps unterwegs finden: Karte, die nächsten 5 Stopps in Fahrtrichtung, geplante Stopps für ganze Strecken, eigene Orte auf allen Geräten.
 Nachbau der gleichnamigen Google-Apps-Script-App für normalen Webspace mit PHP (z. B. cPanel). MySQL-Datenbank, kein Build.
 
 Nur für die Nutzung am Handy gestaltet. Über „Zum Home-Bildschirm“ startet sie wie eine App.
@@ -51,10 +51,10 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 | Pfad | Inhalt |
 | --- | --- |
 | `index.html`, `css/style.css`, `icon.svg` | Oberfläche |
-| `js/app.js`, `js/search.js` | Bedienung, GPS und Karten; Suche |
+| `js/app.js`, `js/search.js`, `js/plan.js` | Bedienung, GPS und Karten; Suche; Streckenplaner |
 | `api.php` | Einrichtung, Anmeldung, Einladungen, Orte |
 | `data/stops.json` | Standard-Orte: Nummern bis 260 aus dem Original (30.12.2026), ab 261 ergänzt |
-| `vendor/` | Leaflet 1.9.4, Schrift Overpass (OFL) |
+| `vendor/` | Leaflet 1.9.4, Leaflet.markercluster 1.5.3 (MIT), Schrift Overpass (OFL) |
 | `scripts/`, `.github/workflows/` | Bauen, Hochladen, Tests und Release |
 
 ## Suche
@@ -65,11 +65,18 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 3. Für die 40 nächsten (Luftlinie) Fahrzeit und Strecke abrufen, die schnellsten anzeigen (3, 5 oder 10).
 4. Ohne Routendienst: Sortierung nach Luftlinie.
 
+## Strecke planen
+
+1. Route und Alternativen vom Routendienst holen. Ziele stehen in `PLACES` in `js/plan.js`.
+2. Orte an der Route: Rastplätze (`oneSided`) bis 400 m daneben und nur rechts der Fahrbahn, Orte an Ausfahrten bis 1,5 km und höchstens 10 Minuten Umweg.
+3. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
+   Unter allen Kombinationen gewinnt die mit gleichmäßigen Etappen, guter Ausstattung (`PENALTY`) und wenig Umweg.
+
 ## Daten
 
 - Orte sehen, suchen, hinzufügen und ändern geht nur mit Anmeldung. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
 - Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung) hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
-- Bei jeder Suche geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
+- Bei jeder Suche und bei einer Planung ab „Mein Standort“ geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
 
 ### Kategorien

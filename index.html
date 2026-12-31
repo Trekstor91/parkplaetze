@@ -11,8 +11,10 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preload" href="vendor/overpass/overpass-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
 <link rel="stylesheet" href="css/style.css">
 <script src="vendor/leaflet/leaflet.js" defer></script>
+<script src="vendor/markercluster/leaflet.markercluster.js" defer></script>
 <script type="module" src="js/app.js"></script>
 </head><body>
 
@@ -28,17 +30,29 @@
 </section>
 
 <main class="panel">
+  <div class="modes" role="group" aria-label="Ansicht">
+    <button type="button" id="modeNow" aria-pressed="true">Unterwegs</button>
+    <button type="button" id="modePlan" aria-pressed="false">Strecke planen</button>
+  </div>
+  <form class="planner" id="planner" hidden>
+    <label>Von <select id="planFrom"></select></label>
+    <button type="button" class="button" id="planSwap" aria-label="Start und Ziel tauschen"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 20V5M4 9l4-4 4 4M16 4v15M12 15l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <label>Nach <select id="planTo"></select></label>
+    <label class="wide">Pausen <select id="planStrategy"></select></label>
+  </form>
   <div class="chips" id="categories" role="group" aria-label="Kategorie"></div>
 
   <section class="board" id="board" aria-labelledby="boardTitle">
     <h2 id="boardTitle">Nächste Stopps</h2>
     <p class="board-status" id="status" role="status">Standort wird gesucht …</p>
+    <div class="routes" id="planRoutes" role="group" aria-label="Route" hidden></div>
     <ol id="results"></ol>
+    <a class="button" id="planGoogle" target="_blank" rel="noopener" hidden>Ganze Strecke in Google Maps</a>
     <p class="board-source" id="source" hidden>Fahrzeiten ohne Verkehrslage: OSRM / FOSSGIS,
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a></p>
   </section>
 
-  <section class="position" aria-labelledby="positionTitle">
+  <section class="position" id="positionArea" aria-labelledby="positionTitle">
     <div>
       <h2 id="positionTitle">Dein Standort</h2>
       <p id="position">Noch nicht ermittelt</p>
