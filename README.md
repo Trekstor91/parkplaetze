@@ -73,6 +73,8 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 4. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
    Unter allen Kombinationen gewinnt die mit gleichmäßigen Etappen, guter Ausstattung (`PENALTY`) und wenig Umweg.
 
+Die Auswahl auf der Karte (alle Orte, ohne Tankstellen, nur Stopps, nur Strecke) ändert nur die Anzeige und bleibt auf dem Handy gemerkt.
+
 ## Spritpreise
 
 Preise für Tank&Rast und „Günstig tanken in der Nähe“ kommen von [Tankerkönig](https://creativecommons.tankerkoenig.de/) (Daten der MTS-K, CC BY 4.0, nur Deutschland).

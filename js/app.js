@@ -748,6 +748,7 @@ function initMap() {
   routeLayer = L.layerGroup().addTo(map);
   markerLayer = L.markerClusterGroup({ maxClusterRadius: 48, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
   const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
+  $('mapView').addEventListener('change', e => { localStorage.setItem('haltefinder.map', e.target.value); drawMarkers(); });
   map.on('zoomend', size);
   size();
 }
@@ -781,12 +782,25 @@ function popup(p) {
 
 const markerIcon = p => L.divIcon({ className: 'marker' + (favorites.has(p.row) ? ' favorite' : ''), html: pictogram(p.category), iconSize: [30, 30], popupAnchor: [0, -12] });
 
+// Was die Karte zeigt; Suche und Planung bleiben davon unberührt.
+const MAP_VIEWS = { all: 'Alle Orte', nofuel: 'Ohne Tankstellen', stops: 'Nur Stopps', route: 'Nur Strecke' };
+
+/** Stopps und Strecke gibt es nur mit einem Plan; ohne ihn gilt „Alle Orte“, die Wahl bleibt aber gemerkt. */
+function mapView() {
+  const wanted = localStorage.getItem('haltefinder.map'), keys = Object.keys(MAP_VIEWS).slice(0, plan ? 4 : 2), select = $('mapView');
+  if (select.options.length !== keys.length) select.replaceChildren(...keys.map(key => new Option(MAP_VIEWS[key], key)));
+  select.hidden = !user;
+  select.value = keys.includes(wanted) ? wanted : 'all';
+  return select.value;
+}
+
 function drawMarkers() {
-  const items = plan?.places || chosenStops();
+  const view = mapView();
+  const items = view === 'stops' ? plan.stops || [] : view === 'route' ? [] : (plan?.places || chosenStops()).filter(p => view === 'all' || !hasFuel(p));
   if (!map) return;
-  $('mapCount').textContent = !user ? 'Nicht angemeldet' : items.length + (items.length === 1 ? ' Ort' : ' Orte') + (plan?.places ? ' an der Strecke' : '');
+  $('mapCount').textContent = !user ? 'Nicht angemeldet' : view === 'route' ? 'Nur Strecke' : view === 'stops' ? items.length + (items.length === 1 ? ' Stopp' : ' Stopps') : items.length + (items.length === 1 ? ' Ort' : ' Orte') + (plan?.places ? ' an der Strecke' : '');
   const marker = (p, icon, options) => L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, ...options }).bindPopup(() => popup(p));
-  const chosen = plan?.stops || [], rows = new Set(chosen.map(p => p.row));
+  const chosen = view === 'route' ? [] : plan?.stops || [], rows = new Set(chosen.map(p => p.row));
   markerLayer.clearLayers();
   markers.clear();
   for (const p of items) if (!rows.has(p.row)) markers.set(p.row, marker(p, markerIcon(p)));

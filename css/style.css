@@ -51,6 +51,7 @@ h3 { font-size: 1.05rem; font-weight: 700; }
 .map-area { position: relative; isolation: isolate; }
 #map { height: 42svh; min-height: 200px; }
 .map-count { position: absolute; z-index: 500; top: 10px; right: 10px; padding: 5px 10px 3px; border-radius: 6px; background: var(--surface); font-size: .9rem; font-weight: 700; }
+.map-view { position: absolute; z-index: 500; left: 10px; bottom: 26px; width: auto; min-height: 44px; padding: 6px 10px; font-size: .95rem; font-weight: 700; }
 
 /* Ansicht und Streckenplaner */
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 14px; padding: 4px; border-radius: 10px; background: var(--surface); }
