@@ -13,7 +13,7 @@ const CONFIG = __DIR__ . '/config.php';
 const SETUP_HOST = 'localhost';
 const COOKIE = 'haltefinder';
 const COOKIE_SECONDS = 34560000; // 400 Tage, das Maximum der Browser; verlängert sich bei jeder Nutzung
-const SCHEMA = 9; // Stand der Datenbank, siehe upgrade()
+const SCHEMA = 10; // Stand der Datenbank, siehe upgrade()
 // Eine PIN ist kurz, deshalb zählen Fehlversuche je Benutzer und je Adresse: [Zeitraum in Sekunden, erlaubte Versuche]
 const LOGIN_LIMITS = [[900, 5], [86400, 20]];
 const INVITE_SECONDS = 604800; // Einladungen gelten 7 Tage und nur einmal
@@ -87,7 +87,7 @@ function upgrade(PDO $db): void {
         $version = (int) (run($db, 'SELECT version FROM haltefinder_schema')->fetchColumn() ?: 1);
         if ($version < SCHEMA) {
             $db->beginTransaction();
-            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509][$version]); // höchste Nummer, die die alte Version kannte
+            insertStops($db, [1 => 260, 2 => 272, 3 => 282, 4 => 282, 5 => 282, 6 => 356, 7 => 509, 8 => 509, 9 => 613][$version]); // höchste Nummer, die die alte Version kannte
             refreshStops($db);
             // Doppelte Orte aus dem Original; von Personen geänderte bleiben
             $db->exec("DELETE FROM haltefinder_places WHERE id IN ('196', '197', '219', '220') AND changed_by IS NULL");
@@ -172,6 +172,7 @@ function setup(array $in): array {
         throw $e;
     }
     fclose($file);
+    if (function_exists('opcache_invalidate')) @opcache_invalidate(CONFIG, true); // sonst gilt kurz noch eine frühere config.php
     return [$db, $c, findUser($db, userKey($name))];
 }
 

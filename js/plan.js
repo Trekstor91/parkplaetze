@@ -17,7 +17,7 @@ export const PLACES = {
 
 const ROUTER = 'https://routing.openstreetmap.de/routed-car/route/v1/driving/';
 const REST_AREA_METERS = 400; // so weit darf ein Rastplatz neben der Route liegen
-const EXIT_METERS = 1500; // Orte an einer Ausfahrt; den echten Umweg misst fetchDetours
+const EXIT_METERS = 3000; // Orte an einer Ausfahrt; den echten Umweg misst fetchDetours
 const MAX_DETOUR = 600; // Sekunden
 const UNKNOWN_DETOUR = 300;
 const TABLE_PLACES = 98; // mit Start und Ziel 100 Punkte je Anfrage

@@ -68,7 +68,7 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 ## Strecke planen
 
 1. Route und Alternativen vom Routendienst holen. Ziele stehen in `PLACES` in `js/plan.js`.
-2. Orte an der Route: Rastplätze (`oneSided`) bis 400 m daneben und nur rechts der Fahrbahn, Orte an Ausfahrten bis 1,5 km und höchstens 10 Minuten Umweg.
+2. Orte an der Route: Rastplätze (`oneSided`) bis 400 m daneben und nur rechts der Fahrbahn, Orte an Ausfahrten bis 3 km und höchstens 10 Minuten Umweg.
 3. „Nach Fahrzeit“ nimmt so wenige Stopps wie möglich, ohne dass eine Etappe länger wird. „Nach Anzahl“ verteilt genau so viele Stopps.
    Unter allen Kombinationen gewinnt die mit gleichmäßigen Etappen, guter Ausstattung (`PENALTY`) und wenig Umweg.
 
@@ -90,7 +90,7 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 Neue Orte mit fortlaufender Nummer in `data/stops.json` eintragen. Damit vorhandene Installationen sie erhalten, `SCHEMA` in `api.php`
 erhöhen und in `upgrade()` die bisher höchste Nummer ergänzen. Das Update übernimmt auch Korrekturen an vorhandenen Orten; von Nutzern Geändertes behält seinen Inhalt.
 
-Orte ab 261 (Gudensberg–Bremerhaven, –Düsseldorf, –Fulda, –Frankfurt, –Bayreuth, –Berchtesgaden und –Großaspach, jeweils mit Rückweg), Fahrbahnseiten und Korrekturen am Bestand (12/2026): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
+Orte ab 261 (Gudensberg–Bremerhaven, –Düsseldorf, –Fulda, –Frankfurt, –Bayreuth, –Berchtesgaden und –Großaspach, jeweils mit Rückweg; Ausfahrten der A49), Fahrbahnseiten und Korrekturen am Bestand (12/2026): Daten von [OpenStreetMap-Mitwirkenden](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Entwicklung
 
