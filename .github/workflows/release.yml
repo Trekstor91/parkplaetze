@@ -1,42 +1,48 @@
 name: Release
-# Jede Änderung auf main wird getestet, hochgeladen und als Release veröffentlicht.
+# Veröffentlicht die Version aus version.json, wenn es ihren Tag v<version> noch nicht gibt: Prüfungen, FTP-Upload, Live-Prüfung, GitHub-Release.
+# Secrets: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD, FTP_DIR, APP_URL
+# Variablen (freiwillig): FTP_DIR und APP_URL statt der Secrets, FTP_TLS=yes erzwingt TLS
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
-  workflow_dispatch:
-    inputs:
-      level:
-        description: Versionssprung
-        type: choice
-        options: [patch, minor, major]
-        default: patch
 concurrency: # nie zwei Uploads gleichzeitig
   group: release
 permissions:
   contents: read
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
-  release:
-    needs: test
-    if: github.ref == 'refs/heads/main'
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Paket bauen
-        env:
-          LEVEL: ${{ inputs.level || 'patch' }}
+      - id: version
         run: |
-          version=$(scripts/next-version.sh "$LEVEL")
-          scripts/build.sh "$version" "$RUNNER_TEMP/haltefinder"
-          (cd "$RUNNER_TEMP/haltefinder" && zip -qr "../haltefinder-$version.zip" .)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          tag=v$(jq -er .version version.json)
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then echo "$tag ist schon veröffentlicht."
+          else echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
+  test:
+    needs: version
+    if: needs.version.outputs.tag
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Paket bauen
+        run: |
+          scripts/build.sh "$VERSION" "$RUNNER_TEMP/haltefinder"
+          (cd "$RUNNER_TEMP/haltefinder" && zip -qr "../haltefinder-$VERSION.zip" .)
+          node scripts/release.mjs notes > "$RUNNER_TEMP/notes.md"
       - name: Per FTP hochladen
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
@@ -57,4 +63,9 @@ jobs:
       - name: Release anlegen
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" "$RUNNER_TEMP/haltefinder-$VERSION.zip" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+        run: | # GitHub antwortet dabei gelegentlich mit einem Serverfehler
+          for wait in 10 30 0; do
+            gh release create "$VERSION" "$RUNNER_TEMP/haltefinder-$VERSION.zip" --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" && exit
+            sleep "$wait"
+          done
+          exit 1

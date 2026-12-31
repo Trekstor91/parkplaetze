@@ -1,9 +1,11 @@
 {
   "name": "haltefinder",
+  "version": "1.1.4",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "php -S localhost:8080",
+    "check": "node --check sw.js && for f in js/*.js scripts/*.mjs; do node --check \"$f\" || exit 1; done && bash -n scripts/build.sh scripts/deploy.sh",
     "test": "node --test"
   }
 }

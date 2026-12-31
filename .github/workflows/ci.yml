@@ -1,4 +1,4 @@
-name: Tests
+name: CI
 on:
   push:
     branches-ignore: [main]
@@ -34,4 +34,6 @@ jobs:
           chmod +x "$RUNNER_TEMP/php"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: php -v
+      - run: php -l api.php
+      - run: npm run check
       - run: npm test

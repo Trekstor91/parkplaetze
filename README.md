@@ -36,12 +36,12 @@ Benötigt PHP 7.4 oder neuer mit `pdo_mysql` und MySQL/MariaDB. Liegt die Datenb
 
 ## Release
 
-Jede Änderung auf `main` läuft automatisch durch: Tests → Paket bauen → FTP-Upload mit Zurücklesen → Live-Prüfung → Release mit ZIP.
-Das erste Release ist `v1.0.0`, danach steigt die letzte Stelle. Für größere Sprünge: Actions → Release → „Run workflow“ → `minor` oder `major`.
-Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dateien lösen nichts aus.
+Ein Merge nach `main` veröffentlicht die Version aus `version.json`, wenn es ihren Tag noch nicht gibt: Tests → Paket bauen → FTP-Upload mit Zurücklesen → Live-Prüfung → Release mit ZIP und Changelog-Text.
+Die nächste Version bestimmt `node scripts/release.mjs prepare` aus den Einträgen unter „Unveröffentlicht“ in `CHANGELOG.md`; die Regeln stehen in `CLAUDE.md`.
+Schlägt ein Schritt vor dem Release fehl, entsteht kein Tag, und „Re-run failed jobs“ versucht dieselbe Version noch einmal. Die FTP-Verbindung allein prüft Actions → „FTP prüfen“.
 
 - Der Upload löscht auf dem Server nichts und bricht ab, wenn im Zielordner eine fremde `index.html` liegt. Eigene Zeilen in `.htaccess` bleiben erhalten. `config.php` und die Datenbank bleiben unangetastet.
-- **Zurück zu einer alten Version:** die Änderung auf `main` per Revert zurücknehmen, oder das ZIP eines Releases im cPanel-Dateimanager entpacken.
+- **Zurück zu einer alten Version:** die Änderung zurücknehmen und als neue Version veröffentlichen, oder das ZIP eines Releases im cPanel-Dateimanager entpacken.
 - **Sicherung der Orte:** in phpMyAdmin die Tabellen `haltefinder_*` exportieren.
 - **PIN vergessen:** Jede angemeldete Person erstellt unter Einstellungen einen Link für eine neue PIN (einen Tag gültig, einmal). Wer ihn öffnet, bekommt das Konto; die betroffene Person sieht in der App, wer ihn erstellt hat, und kann ihn ungültig machen.
 - **Person entfernen:** in phpMyAdmin die Zeile in `haltefinder_users` löschen.
