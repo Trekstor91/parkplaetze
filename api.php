@@ -418,6 +418,7 @@ function meters(float $a, float $b, float $c, float $d): float {
 }
 
 const FUEL_AREA = 'near|%.2F|%.2F';
+const FUEL_NEAR = 10000; // Meter, in denen „Ab … in der Nähe“ gilt; wie die Vorauswahl im Fenster
 
 /** Alle Tankstellen im Umkreis von 25 km um den gerundeten Punkt; merkt sich dabei Preis und Tankstelle der eigenen Orte. */
 function fuelAround(PDO $db, string $key, float $lat, float $lng): array {
@@ -490,10 +491,12 @@ function fuelPrices(PDO $db, $rows): array {
     $error = null;
     if (($unknown || $stale) && fuelTurn($db)) {
         try {
-            if ($unknown) fuelAround($db, $key, (float) $unknown[0]['lat'], (float) $unknown[0]['lng']);
+            // Eine einzelne Tankstelle kostet mit Umkreis genauso eine Anfrage wie ohne.
+            $center = $unknown[0] ?? (count($stale) === 1 ? reset($stale) : null);
+            if ($center) fuelAround($db, $key, (float) $center['lat'], (float) $center['lng']);
             else {
-                $data = fuelFetch('prices', ['ids' => implode(',', $stale), 'apikey' => $key]);
-                foreach ($stale as $id) {
+                $data = fuelFetch('prices', ['ids' => implode(',', array_keys($stale)), 'apikey' => $key]);
+                foreach (array_keys($stale) as $id) {
                     $p = is_array($data['prices'][$id] ?? null) ? $data['prices'][$id] : [];
                     $status = $p['status'] ?? '';
                     fuelStore($db, "price|$id", json_encode(['open' => $status === 'open' ? true : ($status === 'closed' ? false : null)] + fuelAmounts($p)), time());
@@ -508,7 +511,7 @@ function fuelPrices(PDO $db, $rows): array {
     return ['prices' => (object) $prices, 'wait' => $missing ? fuelWait($db) : 0] + ($error ? ['error' => $error] : []);
 }
 
-/** [Preise je Ort (null: keine Tankstelle), Orte ohne bekannte Tankstelle, Tankstellen mit altem Preis] */
+/** [Preise je Ort (null: keine Tankstelle), Orte ohne bekannte Tankstelle, Tankstelle => Ort mit altem Preis] */
 function knownPrices(PDO $db, array $rows): array {
     $prices = $unknown = $stale = [];
     $places = run($db, 'SELECT p.id, p.lat, p.lng, s.station, s.label, s.lat AS station_lat, s.lng AS station_lng, s.at AS mapped, f.data, f.at
@@ -518,10 +521,22 @@ function knownPrices(PDO $db, array $rows): array {
         $moved = $p['station_lat'] !== $p['lat'] || $p['station_lng'] !== $p['lng'];
         if ($p['station'] === null || $moved || $p['mapped'] < time() - 30 * 86400) $unknown[] = $p; // Zuordnung monatlich erneuern
         elseif ($p['station'] === '') $prices[$p['id']] = null;
-        elseif ($p['data'] === null || $p['at'] < time() - FUEL_FRESH) $stale[$p['station']] = $p['station'];
-        else $prices[$p['id']] = json_decode($p['data'], true) + ['station' => $p['label'], 'at' => (int) $p['at']];
+        elseif ($p['data'] === null || $p['at'] < time() - FUEL_FRESH) $stale[$p['station']] = $p;
+        else $prices[$p['id']] = json_decode($p['data'], true) + ['station' => $p['label'], 'at' => (int) $p['at'], 'near' => cheapestNear($db, (float) $p['lat'], (float) $p['lng'])];
     }
-    return [$prices, $unknown, array_values($stale)];
+    return [$prices, $unknown, $stale];
+}
+
+/** Günstigster offener Preis je Kraftstoff rund um einen Ort, falls dessen Umkreis gerade bekannt ist; fragt nichts ab. */
+function cheapestNear(PDO $db, float $lat, float $lng): ?array {
+    $data = run($db, 'SELECT data FROM haltefinder_fuel WHERE id = ? AND at >= ?', [sprintf(FUEL_AREA, round($lat, 2), round($lng, 2)), time() - FUEL_FRESH])->fetchColumn();
+    if ($data === false) return null;
+    $best = ['e5' => null, 'e10' => null, 'diesel' => null];
+    foreach (json_decode($data, true) as $s) {
+        if (!$s['open'] || meters($lat, $lng, $s['lat'], $s['lng']) > FUEL_NEAR) continue;
+        foreach ($best as $fuel => $price) if ($s[$fuel] !== null && ($price === null || $s[$fuel] < $price)) $best[$fuel] = $s[$fuel];
+    }
+    return $best;
 }
 
 /** Tankstellen im Umkreis eines Punkts. Tankerkönig erfährt ihn nur auf etwa 1 km genau. */

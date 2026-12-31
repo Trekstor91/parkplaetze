@@ -21,6 +21,12 @@ export function nearbyStations(stations, point, fuel, radiusKm) {
     .sort((a, b) => (a.price === null) - (b.price === null) || (a.price ?? 0) - (b.price ?? 0) || a.km - b.km);
 }
 
+/** Beschriftung für die Umkreissuche an einem Stopp; near: günstigster Preis im Umkreis oder nichts, wenn er nicht bekannt ist. */
+export function nearLabel(price, near) {
+  if (!Number.isFinite(near)) return 'Günstiger in der Nähe';
+  return Number.isFinite(price) && near >= price ? 'Tankstellen in der Nähe' : 'Ab ' + euro(near) + ' in der Nähe';
+}
+
 /** Tankstellen als Orte für den Streckenplaner: nur offene mit Preis. */
 export const stationPlaces = (stations, fuel, at) => stations.filter(s => s.open && Number.isFinite(s[fuel]))
   .map(s => ({ row: 'tank-' + s.id, name: stationName(s), category: 'Tank&Rast', note: [s.street, s.place].filter(Boolean).join(', '), lat: s.lat, lng: s.lng, oneSided: false,

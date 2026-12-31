@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cheapest, difference, euro, nearbyStations, stationName, stationPlaces } from '../js/fuel.js';
+import { cheapest, difference, euro, nearLabel, nearbyStations, stationName, stationPlaces } from '../js/fuel.js';
 
 test('Preis und Unterschied', () => {
   assert.equal(euro(1.7), '1,700 €');
@@ -25,6 +25,14 @@ test('Strecke: nur offene mit Preis; günstigste zuerst, dann kleiner Umweg', ()
   assert.deepEqual([places[0].row, places[0].note, places[0].oneSided, places[0].station.at], ['tank-a', 'Weg 1, Ort', false, 77]);
   const detour = { a: 0, b: 300, c: 60, d: null, e: 0 };
   assert.deepEqual(cheapest(places.map(p => ({ ...p, at: 1, detour: detour[p.name] })), 'e5').map(p => p.name), ['c', 'b', 'd']);
+});
+
+test('Knopf nennt den günstigsten Preis der Umgebung nur, wenn er günstiger ist', () => {
+  assert.equal(nearLabel(2.409, 1.819), 'Ab 1,819 € in der Nähe');
+  assert.equal(nearLabel(undefined, 1.819), 'Ab 1,819 € in der Nähe');
+  assert.equal(nearLabel(1.819, 1.819), 'Tankstellen in der Nähe');
+  assert.equal(nearLabel(1.819, null), 'Günstiger in der Nähe');
+  assert.equal(nearLabel(1.819, undefined), 'Günstiger in der Nähe');
 });
 
 test('Marke steht nur einmal im Namen', () => {
