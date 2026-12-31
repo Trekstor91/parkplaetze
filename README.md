@@ -83,6 +83,7 @@ Preise für Tank&Rast und „Günstig tanken in der Nähe“ kommen von [Tankerk
   Er steht nur in der Datenbank. **Nie ins Repository schreiben**, das verbieten die Nutzungsbedingungen.
 - Erlaubt ist eine Anfrage pro Minute (`FUEL_PAUSE`), und nur, wenn jemand sucht oder plant. Preise gelten 5 Minuten für alle Personen (`FUEL_FRESH`).
 - „Günstigste Tankstelle“ im Streckenplaner fragt auf Knopfdruck nacheinander die Umgebung der geplanten Stopps ab (25 km), behält Tankstellen bis 3 km neben der Route und misst den Umweg.
+- Ist nur eine Tankstelle fällig, lädt der Server ihren Umkreis mit („Ab … in der Nähe“, 10 km); mehrere bekannte holt er in einer Anfrage ohne Umkreis.
 - Die passende Tankstelle findet `matchStation()` über Lage, Himmelsrichtung und Name; die Zuordnung wird nach 30 Tagen erneuert.
 - Tankerkönig erhält vom Server den auf etwa 1 km gerundeten Standort oder die Koordinaten des Ortes, keine Angaben zur Person.
 

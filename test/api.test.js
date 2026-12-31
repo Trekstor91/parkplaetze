@@ -212,6 +212,7 @@ test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Sch
   const at = (n, name, lat, more = {}) => ({ id: station(n), name, brand: 'ARAL', street: 'BAB A7', houseNumber: '', place: 'X', lat, lng: 9, e5: 1.859, e10: 1.799, diesel: 1.709, isOpen: true, ...more });
   await save(501, 'Muster Ost', 50.0, true);
   await save(502, 'Leere Rast', 50.05, true);
+  await save(504, 'Zweite Rast', 50.15, true);
   await save(503, 'Weit weg', 45, true);
   const ask = rows => post({ action: 'fuel', rows });
   assert.deepEqual((await ask([id(501)])).data, { prices: {}, wait: 0 }); // ohne Schlüssel
@@ -236,10 +237,10 @@ test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Sch
   assert.equal(fuelCalls.length, 0);
   later(61);
   // „Muster West“ liegt am Ort, gehört aber zur Gegenseite; „Muster Ost“ ist mit falschen Koordinaten gemeldet
-  fuelAnswer = () => ({ ok: true, stations: [at(1, 'Muster West', 50.0, { e5: 9 }), at(2, 'Muster Ost', 50.01, { diesel: false }), { id: 'kaputt' }] });
+  fuelAnswer = () => ({ ok: true, stations: [at(1, 'Muster West', 50.0, { e5: 9 }), at(2, 'Muster Ost', 50.01, { diesel: false }), at(4, 'Zweite Rast', 50.15, { e5: 1.5 }), at(5, 'Dorf', 50.05, { e5: 1.7, lng: 9.02 }), at(6, 'Dorf zu', 50.05, { e5: 1.1, lng: 9.02, isOpen: false }), { id: 'kaputt' }] });
   const both = await Promise.all([1, 2, 3, 4].map(() => ask([id(501), id(502), '1'])));
   assert.equal(fuelCalls.length, 1); // gleichzeitig, trotzdem eine Anfrage
-  assert.equal((await post({ action: 'fuel-near', lat: 50, lng: 9 })).data.stations.length, 2); // dieselbe Antwort dient auch der Umkreissuche
+  assert.equal((await post({ action: 'fuel-near', lat: 50, lng: 9 })).data.stations.length, 5); // dieselbe Antwort dient auch der Umkreissuche
   assert.equal(fuelCalls.length, 1);
   assert.equal(fuelCalls[0].method, 'list.php');
   assert.ok(both.every(r => r.status === 200));
@@ -247,13 +248,18 @@ test('Spritpreise: eine Anfrage je Minute, Zwischenspeicher, richtige Seite, Sch
   assert.equal(wait, 0);
   assert.equal(prices[id(502)], null);
   assert.ok(Math.abs(prices[id(501)].at - Date.now() / 1000) < 30);
-  assert.deepEqual({ ...prices[id(501)], at: 0 }, { open: true, e5: 1.859, e10: 1.799, diesel: null, station: 'ARAL, Muster Ost', at: 0 });
+  assert.deepEqual({ ...prices[id(501)], at: 0 }, { open: true, e5: 1.859, e10: 1.799, diesel: null, station: 'ARAL, Muster Ost', at: 0, near: { e5: 1.7, e10: 1.799, diesel: 1.709 } }); // 1,50 liegt über 10 km weg, 1,10 ist zu
   assert.equal(fuelCalls.length, 1);
 
-  later(301); // Preis veraltet, Tankstelle bekannt
-  fuelAnswer = () => ({ ok: true, prices: { [station(2)]: { status: 'closed' } } });
-  assert.deepEqual((await ask([id(501), id(502)])).data.prices[id(501)].open, false);
-  assert.deepEqual([fuelCalls.at(-1).method, fuelCalls.at(-1).ids], ['prices.php', station(2)]);
+  later(301); // zwei Preise veraltet, Tankstellen bekannt: eine Anfrage ohne Umkreis
+  fuelAnswer = () => ({ ok: true, prices: { [station(2)]: { status: 'open', e5: 1.9 }, [station(4)]: { status: 'open', e5: 1.8 } } });
+  const two = (await ask([id(501), id(504)])).data.prices;
+  assert.deepEqual([two[id(501)].e5, two[id(504)].e5, two[id(501)].near], [1.9, 1.8, null]);
+  assert.deepEqual([fuelCalls.at(-1).method, fuelCalls.at(-1).ids], ['prices.php', station(2) + ',' + station(4)]);
+  later(301); // nur eine: der Umkreis kommt gleich mit
+  fuelAnswer = () => ({ ok: true, stations: [at(2, 'Muster Ost', 50.01, { isOpen: false }), at(5, 'Dorf', 50.05, { e5: 1.7 })] });
+  const one = (await ask([id(501), id(502)])).data.prices[id(501)];
+  assert.deepEqual([one.open, one.near.e5, fuelCalls.at(-1).method], [false, 1.7, 'list.php']);
   later(301);
   fuelAnswer = () => ({ ok: false, message: 'überlastet' });
   const failed = await ask([id(501)]);

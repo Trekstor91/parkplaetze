@@ -1,5 +1,5 @@
 import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, durationText, findNextStops } from './search.js';
-import { FUELS, cheapest, clock, difference, euro, nearbyStations, stationName, stationPlaces } from './fuel.js';
+import { FUELS, cheapest, clock, difference, euro, nearLabel, nearbyStations, stationName, stationPlaces } from './fuel.js';
 import { PLACES, alternatives, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops } from './plan.js';
 
 const $ = id => document.getElementById(id);
@@ -553,9 +553,11 @@ function fillPrices(places, message, busy) {
       });
       top.append(refresh);
     }
-    const near = element('button', '', 'Günstiger in der Nähe');
+    const own = data?.open === false ? undefined : price, around = data?.near?.[settings.fuel];
+    if (Number.isFinite(own) && around >= own) text.append(element('small', '', 'Günstigster Preis im Umkreis von 10 km'));
+    const near = element('button', '', nearLabel(own, around));
     near.type = 'button';
-    near.addEventListener('click', () => openNear(place, place.name, data && data.open !== false ? price : undefined));
+    near.addEventListener('click', () => openNear(place, place.name, own));
     slot.replaceChildren(top, near);
   }
 }
