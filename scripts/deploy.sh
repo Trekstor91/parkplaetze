@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Lädt einen gebauten Ordner per FTP hoch und liest zur Kontrolle jede Datei zurück: scripts/deploy.sh <ordner>
+# Nur die Verbindung prüfen, ohne etwas zu ändern: scripts/deploy.sh --check
 # Umgebung: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD, FTP_DIR
 # Überträgt unverschlüsselt. FTP_TLS=yes erzwingt TLS mit Zertifikatsprüfung.
 # Auf dem Server wird nie etwas gelöscht; config.php ist nicht Teil des Ordners.
@@ -11,14 +12,13 @@ done
 for name in FTP_SERVER FTP_DIR; do # stehen im lftp-Skript, daher nur unkritische Zeichen
   [[ ${!name} =~ ^[A-Za-z0-9._/:-]+$ ]] || { echo "::error::$name enthält unerlaubte Zeichen." >&2; exit 1; }
 done
+[[ $dir == --check || -d $dir ]] || { echo "::error::Ordner $dir fehlt." >&2; exit 1; }
 [[ ! -e $dir/config.php ]] || { echo "::error::config.php darf nicht im Paket liegen." >&2; exit 1; }
 tls=no
 [[ ${FTP_TLS:-} != yes ]] || tls=yes
 export LFTP_PASSWORD=$FTP_PASSWORD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -r "$dir" "$work/site" # die .htaccess wird für den Server angepasst
-cd "$work/site"
 # Zuerst die Unterordner, zuletzt api.php, index.html und sw.js: so passt die Startseite zu den übrigen Dateien,
 # und Handys laden die neue Version erst, wenn sie vollständig ist.
 session() {
@@ -35,6 +35,14 @@ $1
 bye
 EOF
 }
+if [[ $dir == --check ]]; then
+  session "cd $FTP_DIR
+cls -1" > "$work/list"
+  echo "Anmeldung klappt, der Zielordner ist erreichbar."
+  exit
+fi
+cp -r "$dir" "$work/site" # die .htaccess wird für den Server angepasst
+cd "$work/site"
 upload="mkdir -p -f $FTP_DIR
 mirror --reverse --verbose --no-perms --ignore-time --overwrite --transfer-all --exclude-glob index.html --exclude-glob api.php --exclude-glob sw.js . $FTP_DIR
 put -O $FTP_DIR api.php

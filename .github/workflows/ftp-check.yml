@@ -1,0 +1,24 @@
+name: FTP prüfen
+# Meldet sich nur am FTP-Server an und öffnet den Zielordner; überträgt und ändert nichts.
+# Start: Actions → FTP prüfen → „Run workflow“
+# Secrets: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD, FTP_DIR (oder Variable FTP_DIR); Variable FTP_TLS=yes erzwingt TLS
+on: workflow_dispatch
+concurrency: # nicht während eines Uploads
+  group: release
+permissions:
+  contents: read
+jobs:
+  ftp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_TLS: ${{ vars.FTP_TLS }}
+          FTP_DIR: ${{ vars.FTP_DIR || secrets.FTP_DIR }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+          scripts/deploy.sh --check

@@ -1,5 +1,5 @@
 <?php
-// Schnittstelle: GET = Orte und Anmeldestand, POST {action: …} = alles andere (siehe unten).
+// Schnittstelle: GET = Orte und Anmeldestand (mit ?stops=<version> die Orte nur, wenn sie neuer sind), POST {action: …} = alles andere (siehe unten).
 declare(strict_types=1);
 ini_set('display_errors', '0');
 ini_set('precision', '-1'); // Koordinaten ungerundet an die Datenbank geben
@@ -51,7 +51,13 @@ function send(int $status, array $data): void {
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $body = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    if (strlen($body) > 1000 && function_exists('gzencode') && !ini_get('zlib.output_compression') && preg_match('/\bgzip\b/', $_SERVER['HTTP_ACCEPT_ENCODING'] ?? '')) {
+        header('Content-Encoding: gzip');
+        header('Vary: Accept-Encoding');
+        $body = gzencode($body, 5);
+    }
+    echo $body;
 }
 
 function text($value, int $max): string {
@@ -342,6 +348,7 @@ function people(PDO $db, array $user): array {
 
 function changePin(PDO $db, array $user, $pin): array {
     checkPerson($user['name'], $pin);
+    run($db, 'DELETE FROM haltefinder_resets WHERE user_id = ?', [$user['id']]); // ein offener Link soll die neue PIN nicht überschreiben
     run($db, 'UPDATE haltefinder_users SET pin_hash = ? WHERE id = ?', [password_hash($pin, PASSWORD_DEFAULT), $user['id']]);
     return findUser($db, $user['id']);
 }
@@ -369,24 +376,27 @@ function allStops(PDO $db): array {
         run($db, 'SELECT id AS `row`, name, category, list, note, lat, lng, one_sided AS oneSided FROM haltefinder_places ORDER BY position')->fetchAll());
 }
 
-function favorites(PDO $db, array $user): array {
-    return run($db, 'SELECT f.place_id FROM haltefinder_favorites f JOIN haltefinder_places p ON p.id = f.place_id WHERE f.user_id = ? ORDER BY p.position',
-        [$user['id']])->fetchAll(PDO::FETCH_COLUMN);
+/** Orte mit ihrer Version; kennt das Handy sie schon, reicht die Version. */
+function stopsSince(PDO $db, $known): array {
+    $stops = allStops($db);
+    $version = substr(hash('sha256', json_encode($stops, JSON_THROW_ON_ERROR)), 0, 16);
+    return ['version' => $version] + ($known === $version ? [] : ['stops' => $stops]);
 }
 
-/** Eigene Kommentare (Ort => Text) und die Favoriten der anderen, soweit sie sie zeigen */
-function favoriteNotes(PDO $db, array $user): array {
-    $notes = $shared = [];
+/** Eigene Favoriten und Kommentare (Ort => Text) und die Favoriten der anderen, soweit sie sie zeigen */
+function favorites(PDO $db, array $user): array {
+    $favorites = $notes = $shared = [];
     $rows = run($db, 'SELECT f.user_id, f.place_id, f.note, u.name, u.settings FROM haltefinder_favorites f JOIN haltefinder_users u ON u.id = f.user_id
         JOIN haltefinder_places p ON p.id = f.place_id ORDER BY p.position, u.id')->fetchAll();
     foreach ($rows as $f) {
         if ($f['user_id'] === $user['id']) {
+            $favorites[] = $f['place_id'];
             if ($f['note'] !== '') $notes[$f['place_id']] = $f['note'];
         } elseif ((json_decode($f['settings'] ?? 'null', true)['share'] ?? true) !== false) {
             $shared[] = ['row' => $f['place_id'], 'user' => $f['name'], 'note' => $f['note']];
         }
     }
-    return ['notes' => (object) $notes, 'shared' => $shared];
+    return ['favorites' => $favorites, 'notes' => (object) $notes, 'shared' => $shared];
 }
 
 /** note: null lässt den Kommentar, wie er ist */
@@ -679,11 +689,11 @@ function handle(): array {
         return account(null);
     }
     $user = currentUser($db, $config['secret']);
-    if ($action === 'load') return ($user ? ['stops' => allStops($db), 'favorites' => favorites($db, $user), 'fuel' => fuelKey($db) !== '',
-        'people' => people($db, $user), 'reset' => pendingReset($db, $user)] + favoriteNotes($db, $user) : []) + account($user); // Orte nur für Angemeldete
+    if ($action === 'load') return ($user ? stopsSince($db, $_GET['stops'] ?? null) + ['fuel' => fuelKey($db) !== '',
+        'people' => people($db, $user), 'reset' => pendingReset($db, $user)] + favorites($db, $user) : []) + account($user); // Orte nur für Angemeldete
     if (!$user) throw new ApiError('Bitte zuerst anmelden.', 401);
     if ($action === 'save') return ['stop' => savePlace($db, $user, $input['row'] ?? null, $input['place'] ?? null)];
-    if ($action === 'favorite') return ['favorites' => setFavorite($db, $user, $input['row'] ?? null, ($input['on'] ?? null) === true, $input['note'] ?? null)] + favoriteNotes($db, $user);
+    if ($action === 'favorite') return setFavorite($db, $user, $input['row'] ?? null, ($input['on'] ?? null) === true, $input['note'] ?? null);
     if ($action === 'delete') return ['deleted' => deletePlace($db, $user, $input['row'] ?? null)];
     if ($action === 'reset-link') return ['token' => resetLink($db, $user, $input['user'] ?? null)];
     if ($action === 'reset-cancel') {
