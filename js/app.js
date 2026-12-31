@@ -1,4 +1,4 @@
-import { CATEGORIES, NAVIGATION, bearing, distanceKm, findNextStops } from './search.js';
+import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, findNextStops } from './search.js';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
@@ -468,7 +468,9 @@ function initSettings() {
   $('settingsCategories').append(...CATEGORIES.map(name => {
     const label = element('label', 'check'), input = element('input');
     input.type = 'checkbox'; input.value = name;
-    label.append(input, pictogram(name), name);
+    const text = element('span', '', name);
+    if (CATEGORY_HINTS[name]) text.append(element('small', '', CATEGORY_HINTS[name]));
+    label.append(input, pictogram(name), text);
     return label;
   }));
   $('settingNavigation').replaceChildren(...Object.entries(NAVIGATION).map(([key, app]) => new Option(app.name, key)));
@@ -487,6 +489,8 @@ function initSettings() {
 // ---------- Ort hinzufügen / bearbeiten ----------
 const newRow = () => 'neu-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
 
+const showCategoryHint = () => { $('placeCategoryHint').textContent = CATEGORY_HINTS[$('placeCategory').value] || ''; };
+
 function openPlace(place) {
   editingRow = place?.row || newRow();
   $('placeTitle').textContent = place ? 'Ort bearbeiten' : 'Ort hinzufügen';
@@ -496,6 +500,7 @@ function openPlace(place) {
   $('placeList').replaceChildren(...[DEFAULT_LIST, ...[...lists].sort((a, b) => a.localeCompare(b, 'de'))].map(v => new Option(v, v)));
   $('placeName').value = place?.name || '';
   $('placeCategory').value = place?.category || '';
+  showCategoryHint();
   $('placeList').value = place?.list || DEFAULT_LIST;
   $('placeNote').value = place?.note || '';
   $('placeOneSided').checked = Boolean(place?.oneSided);
@@ -578,6 +583,7 @@ async function start() {
   $('pickerCenterButton').addEventListener('click', () => { const c = pickerMap?.getCenter().wrap(); if (c) pick(c.lat, c.lng, false); });
   $('pickerGpsButton').addEventListener('click', pickGPS);
   $('placeForm').addEventListener('submit', savePlace);
+  $('placeCategory').addEventListener('change', showCategoryHint);
   $('loginForm').addEventListener('submit', login);
   $('setupForm').addEventListener('submit', setup);
   $('joinForm').addEventListener('submit', join);

@@ -126,7 +126,7 @@ test('alle Kategorien der Oberfläche gelten, ungültige Eingaben nicht', async 
 test('Update von Version 1: neue Orte kommen einmal dazu, Geändertes und Anmeldung bleiben', async () => {
   const before = (await get()).stops;
   sql(`$db->exec('DROP TABLE haltefinder_schema'); $db->exec('ALTER TABLE haltefinder_users DROP COLUMN session'); $db->exec('ALTER TABLE haltefinder_places DROP COLUMN one_sided');
-    $db->exec("UPDATE haltefinder_places SET name = 'Eni Tankstelle' WHERE id = '158'");
+    $db->exec("UPDATE haltefinder_places SET name = 'Eni Tankstelle' WHERE id = '158'"); $db->exec("UPDATE haltefinder_places SET category = 'Raststätte mit WC' WHERE id = '12'");
     $db->exec('DELETE FROM haltefinder_places WHERE id BETWEEN 261 AND 9999 AND id NOT LIKE "neu%"');`);
   const loads = await Promise.all([1, 2, 3, 4].map(get));
   for (const d of loads) {
