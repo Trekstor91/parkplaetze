@@ -10,7 +10,8 @@ const GERMANY = [51.2, 10.4];
 const DEFAULT_LIST = 'Eigene Ergänzungen';
 const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true, fuel: 'e5' };
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
-const SIGN_ZOOM = 9; // ab hier Schilder statt Punkte
+const SINGLE_ZOOM = 8; // ab hier steht jeder Ort einzeln, als Punkt
+const SIGN_ZOOM = 10; // ab hier als Schild
 
 const line = d => `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
 const letters = (t, size) => `<text x="12" y="${12 + size * 0.36}" text-anchor="middle" font-size="${size}" font-weight="800" fill="currentColor" font-family="Overpass,sans-serif">${t}</text>`;
@@ -746,7 +747,7 @@ function initMap() {
   map = L.map('map').setView(GERMANY, 6);
   L.tileLayer(TILES, TILE_OPTIONS).addTo(map);
   routeLayer = L.layerGroup().addTo(map);
-  markerLayer = L.markerClusterGroup({ maxClusterRadius: 48, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
+  markerLayer = L.markerClusterGroup({ maxClusterRadius: 38, disableClusteringAtZoom: SINGLE_ZOOM, spiderfyOnMaxZoom: false, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
   const size = () => map.getContainer().classList.toggle('far', map.getZoom() < SIGN_ZOOM);
   $('mapView').addEventListener('change', e => { localStorage.setItem('haltefinder.map', e.target.value); drawMarkers(); });
   map.on('zoomend', size);
