@@ -19,7 +19,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$dir" "$work/site" # die .htaccess wird für den Server angepasst
 cd "$work/site"
-# Zuerst die Unterordner, zuletzt index.html und api.php: so passt die Startseite zu den übrigen Dateien.
+# Zuerst die Unterordner, zuletzt api.php, index.html und sw.js: so passt die Startseite zu den übrigen Dateien,
+# und Handys laden die neue Version erst, wenn sie vollständig ist.
 session() {
   lftp --norc --env-password -u "$FTP_USERNAME" "$FTP_SERVER" <<EOF
 set cmd:fail-exit yes
@@ -35,9 +36,10 @@ bye
 EOF
 }
 upload="mkdir -p -f $FTP_DIR
-mirror --reverse --verbose --no-perms --ignore-time --overwrite --transfer-all --exclude-glob index.html --exclude-glob api.php . $FTP_DIR
+mirror --reverse --verbose --no-perms --ignore-time --overwrite --transfer-all --exclude-glob index.html --exclude-glob api.php --exclude-glob sw.js . $FTP_DIR
 put -O $FTP_DIR api.php
-put -O $FTP_DIR index.html"
+put -O $FTP_DIR index.html
+put -O $FTP_DIR sw.js"
 
 # Vorhandenes auf dem Server schützen
 files=$(session "mkdir -p -f $FTP_DIR

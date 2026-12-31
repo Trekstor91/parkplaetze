@@ -43,7 +43,8 @@ Schlägt ein Schritt fehl, entsteht kein Release. Reine Änderungen an `.md`-Dat
 - Der Upload löscht auf dem Server nichts und bricht ab, wenn im Zielordner eine fremde `index.html` liegt. Eigene Zeilen in `.htaccess` bleiben erhalten. `config.php` und die Datenbank bleiben unangetastet.
 - **Zurück zu einer alten Version:** die Änderung auf `main` per Revert zurücknehmen, oder das ZIP eines Releases im cPanel-Dateimanager entpacken.
 - **Sicherung der Orte:** in phpMyAdmin die Tabellen `haltefinder_*` exportieren.
-- **Person entfernen** (auch bei vergessener PIN, danach neu einladen): in phpMyAdmin die Zeile in `haltefinder_users` löschen.
+- **PIN vergessen:** Jede angemeldete Person erstellt unter Einstellungen einen Link für eine neue PIN (einen Tag gültig, einmal). Wer ihn öffnet, bekommt das Konto; die betroffene Person sieht in der App, wer ihn erstellt hat, und kann ihn ungültig machen.
+- **Person entfernen:** in phpMyAdmin die Zeile in `haltefinder_users` löschen.
 - **Neu einrichten:** `config.php` löschen und die Seite sofort neu öffnen; vorhandene Orte bleiben erhalten.
 
 ## Aufbau
@@ -91,6 +92,10 @@ Preise für Tank&Rast und „Günstig tanken in der Nähe“ kommen von [Tankerk
 
 - Orte sehen, suchen, hinzufügen und ändern geht nur mit Anmeldung. Nach 5 falschen PINs ist die Anmeldung 15 Minuten gesperrt, nach 20 einen Tag.
 - Persönliche Einstellungen (Kategorien, Navigations-App, Anzahl, Darstellung, Fahrtrichtung, Kraftstoff) und Favoriten hängen am Benutzer, ohne Anmeldung am Handy. Bearbeiten zwei Geräte denselben Ort, gilt die letzte Fassung.
+- Favoriten und Kommentare sehen alle Angemeldeten; abschalten lässt sich das je Person in den Einstellungen.
+- „Ort löschen“ gilt für alle und lässt sich in der App nicht zurücknehmen. Ein gelöschter Standard-Ort kommt durch ein Update nicht wieder; der Inhalt steht im PHP-Fehlerprotokoll.
+- Ohne Netz zeigt die App die zuletzt geladenen Orte und den letzten Plan. Sie liegen auf dem Handy, bis man sich abmeldet. Kartenkacheln und neue Routen brauchen Netz.
+- `sw.js` hält die App-Dateien je Version auf dem Handy. Neue Dateien in `js/` oder `vendor/` gehören dort in die Liste.
 - Bei jeder Suche und bei einer Planung ab „Mein Standort“ geht der Standort an `routing.openstreetmap.de` (FOSSGIS, höchstens 1 Anfrage pro Sekunde, keine starke Nutzung).
   Kartenkacheln kommen von `tile.openstreetmap.org`.
 

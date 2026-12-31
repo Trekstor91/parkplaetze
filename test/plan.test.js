@@ -107,3 +107,14 @@ test('Google Maps bekommt alle Stopps', () => {
   assert.equal(url.searchParams.get('waypoints'), '51,9|50.5,9.5');
   assert.equal(url.searchParams.has('origin'), false);
 });
+
+test('Ankunftszeiten mit Pausen, gerundet und mit Tag', async () => {
+  const { arrivals, planText, whenText } = await import('../js/plan.js');
+  const start = new Date(2026, 5, 5, 23, 0).getTime(), times = arrivals([1800, 3600, 600], start, 1200);
+  assert.deepEqual(times.map(t => (t - start) / 60000), [30, 110, 140]);
+  assert.deepEqual(times.map(t => whenText(t, start)), ['gegen 23:30 Uhr', 'morgen gegen 00:50 Uhr', 'morgen gegen 01:20 Uhr']);
+  assert.equal(whenText(new Date(2026, 5, 7, 8, 2).getTime(), start), 'Sonntag gegen 08:00 Uhr');
+  assert.equal(planText('A', 'B', [{ name: 'X', note: 'A7' }, { name: 'Y' }], times, start),
+    'Von A nach B\n1. X (A7), gegen 23:30 Uhr\n2. Y, morgen gegen 00:50 Uhr\nAnkunft morgen gegen 01:20 Uhr');
+  assert.match(planText('', 'B', [], [start], start), /^Fahrt nach B\n/);
+});

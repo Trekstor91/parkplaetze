@@ -1,6 +1,7 @@
 import { CATEGORIES, CATEGORY_HINTS, NAVIGATION, bearing, distanceKm, durationText, findNextStops } from './search.js';
 import { FUELS, cheapest, clock, difference, euro, nearLabel, nearbyStations, stationName, stationPlaces } from './fuel.js';
-import { PLACES, alternatives, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops } from './plan.js';
+import { forget, packPlan, recall, remember, unpackPlan } from './offline.js';
+import { PLACES, alternatives, arrivals, fetchDetours, fetchRoutePlans, googleRoute, legs, placesOnRoute, planStops, planText, whenText } from './plan.js';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
@@ -8,7 +9,7 @@ const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_OPTIONS = { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>' };
 const GERMANY = [51.2, 10.4];
 const DEFAULT_LIST = 'Eigene Ergänzungen';
-const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true, fuel: 'e5' };
+const DEFAULTS = { categories: CATEGORIES, navigation: 'google', theme: 'auto', count: 5, ahead: true, fuel: 'e5', share: true };
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
 const SINGLE_ZOOM = 8; // ab hier steht jeder Ort einzeln, als Punkt
 const SIGN_ZOOM = 10; // ab hier als Schild
@@ -26,12 +27,14 @@ const STYLES = {
   'Bäckerei & Sonstige Läden': ['#7d5a00', line('M5 8h14l1 13H4zM9 11V6a3 3 0 0 1 6 0v5')],
 };
 
-const FAVORITES = 'Favoriten'; // Filter neben den Kategorien
+const FAVORITES = 'Favoriten', OTHERS = 'Favoriten anderer'; // Filter neben den Kategorien
 const STAR = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z';
 
 let stops = [], snapshot = '', user = null, category = 'Alle';
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('haltefinder.settings') || '{}') };
 let current = null, heading = null, watchId = null, previousFix = null, searchId = 0, loadId = 0;
+let notes = {}, shared = [], people = []; // eigene Kommentare; Favoriten anderer: { row, user, note }; Namen der anderen
+let offlineSince = null, askedReset = null, notedPlace = null;
 let favorites = new Set(), pins = new Set(); // Nummern: gemerkte Orte, fest eingeplante Favoriten
 const extras = new Map(); // eingeplante Tankstellen, die kein gespeicherter Ort sind
 const markers = new Map(); // Nummer → Schild auf der Karte
@@ -85,7 +88,7 @@ async function api(body) {
   try {
     response = await fetch('api.php', { cache: 'no-store', signal: AbortSignal.timeout(15000),
       ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  } catch { throw new Error('Keine Verbindung zum Server. Bitte erneut versuchen.'); }
+  } catch { throw Object.assign(new Error('Keine Verbindung zum Server. Bitte erneut versuchen.'), { offline: true }); }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw Object.assign(new Error(data?.error || 'Serverfehler (' + response.status + ').'), { status: response.status });
   return data;
@@ -93,7 +96,12 @@ async function api(body) {
 
 async function loadStops() {
   const id = ++loadId;
-  const data = await api();
+  let data;
+  try { data = await api(); } catch (e) {
+    if (id !== loadId || (e.offline && useSaved())) return;
+    throw e;
+  }
+  showOffline(null);
   if (id !== loadId) return; // inzwischen neu geladen, an- oder abgemeldet
   if (data.setup) { openSetup(); return; }
   if (!data.user) {
@@ -103,18 +111,79 @@ async function loadStops() {
     return;
   }
   fuelReady = Boolean(data.fuel);
-  favorites = new Set(data.favorites);
   useAccount(data);
   showFuelButton();
-  const next = JSON.stringify([data.stops, data.favorites]);
+  people = data.people;
+  if ($('settingsDialog').open) fillSettings();
+  showData(data);
+  saveData();
+  askReset(data.reset);
+}
+
+/** Übernimmt Orte und Favoriten und zeichnet nur, wenn sich etwas geändert hat. */
+function showData(data) {
+  const next = JSON.stringify([data.stops, data.favorites, data.notes, data.shared]);
   if (next === snapshot) return;
   const first = !snapshot;
   snapshot = next;
   stops = data.stops;
+  favorites = new Set(data.favorites);
+  ({ notes, shared } = data);
+  drawCategories();
   if (plan) choosePlan();
   else drawMarkers();
   if (first && !plan) fitMap();
   if ($('status').textContent === SIGNED_OUT) setStatus(planning ? planPrompt() : current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
+}
+
+// ---------- Ohne Netz ----------
+const saveData = () => remember('data', { user, stops, favorites: [...favorites], notes, shared });
+
+function showOffline(at) {
+  offlineSince = at;
+  $('offline').hidden = !at;
+  if (at) $('offline').textContent = 'Offline, Stand ' + new Date(at).toLocaleString('de-DE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/** sw.js hält die App ohne Netz startbereit. Ist eine neue Version geladen, startet die Seite neu, sofern gerade nichts offen ist. */
+function startOffline() {
+  const worker = navigator.serviceWorker;
+  if (!worker) return;
+  const update = Boolean(worker.controller);
+  worker.addEventListener('controllerchange', () => {
+    if (update && !plan && !searchId && !document.querySelector('dialog[open]')) location.reload();
+  });
+  worker.register('sw.js').catch(e => console.warn(e));
+}
+
+/** Zeigt ohne Netz die zuletzt geladenen Orte; false, wenn es keine gibt. */
+function useSaved() {
+  const data = recall('data');
+  if (!data) return false;
+  showOffline(data.at);
+  if (!user) {
+    user = data.user;
+    showData(data);
+    // Der Plan der laufenden Fahrt ist unterwegs wichtiger als die Suche, die ohne Netz nicht geht.
+    if (planning) restorePlan();
+    else if (recall('plan')?.at > Date.now() - 86400000) setMode(true);
+  }
+  return true;
+}
+
+/** Zeigt den gemerkten Plan, wenn er zu Start und Ziel passt. */
+function restorePlan() {
+  const saved = recall('plan');
+  if (!user || !saved || saved.fromName !== $('planFrom').value || saved.toName !== $('planTo').value) return false;
+  plan = unpackPlan(saved);
+  pins = new Set(saved.pins);
+  extras.clear();
+  for (const p of saved.extras) extras.set(p.row, p);
+  $('planStrategy').value = saved.strategy;
+  plan.places = onRoute([...stops, ...extras.values()]);
+  renderPlan();
+  fitMap();
+  return true;
 }
 
 /** Nimmt nach dem Abmelden alle Orte vom Bildschirm. */
@@ -125,6 +194,13 @@ function signedOut() {
   fuelReady = false;
   prices.clear();
   favorites.clear();
+  notes = {};
+  shared = [];
+  people = [];
+  forget();
+  showOffline(null);
+  if (category === OTHERS) category = 'Alle';
+  drawCategories();
   clearPins();
   closeNear();
   showFuelButton();
@@ -210,7 +286,7 @@ function renderResults(result) {
     if (s.routeAvailable) head.append(element('span', 'distance', s.distanceText), element('span', 'about', s.category), element('span', 'time', s.durationText));
     else head.append(element('span'), element('span', 'about', s.category), element('span', 'air', s.distanceText + ', Fahrzeit nicht verfügbar'));
     if (s.note) head.append(element('span', 'note', s.note));
-    item.append(head, ...priceSlot(s), stopActions(s));
+    item.append(head, favoriteNotes(s), ...priceSlot(s), stopActions(s));
     return item;
   }));
   loadPrices(result.stops);
@@ -223,7 +299,7 @@ function clearBoard() {
   plan = null;
   fuelRun++;
   $('results').replaceChildren();
-  $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = $('planFavorites').hidden = $('planFuel').hidden = true;
+  $('source').hidden = $('planRoutes').hidden = $('planGoogle').hidden = $('planShare').hidden = $('planFavorites').hidden = $('planFuel').hidden = true;
   $('searchButton').disabled = false;
   $('searchButton').textContent = planning ? 'Stopps planen' : 'Stopps suchen';
   $('board').removeAttribute('aria-busy');
@@ -252,16 +328,19 @@ function setMode(plans) {
   $('planner').hidden = !plans;
   $('positionArea').hidden = plans;
   showFuelButton();
+  fillStart();
   $('boardTitle').textContent = plans ? 'Geplante Stopps' : 'Nächste Stopps';
   clearBoard();
   fitMap();
   setStatus(!user ? SIGNED_OUT : plans ? planPrompt() : current ? 'Standort gefunden.' : 'Dein Standort fehlt noch.');
+  if (plans && offlineSince) restorePlan();
 }
 
 const planPrompt = () => ($('planTo').value ? 'Bereit zum Planen.' : 'Wähle ein Ziel.');
 
 function planChanged(event) {
-  localStorage.setItem('haltefinder.plan', JSON.stringify({ from: $('planFrom').value, to: $('planTo').value, strategy: $('planStrategy').value }));
+  localStorage.setItem('haltefinder.plan', JSON.stringify({ from: $('planFrom').value, to: $('planTo').value, strategy: $('planStrategy').value, pause: $('planPause').value }));
+  if ([$('planStart'), $('planPause')].includes(event?.target)) { if (plan?.stops) renderPlan(); return; }
   if (event?.target === $('planStrategy')) { if (plan) choosePlan(); return; }
   searchId = 0;
   clearPins();
@@ -280,6 +359,7 @@ async function makePlan() {
   const fromName = $('planFrom').value, toName = $('planTo').value;
   if (!toName) { setStatus('Wähle ein Ziel.'); $('planTo').focus(); return; }
   if (fromName === toName) { setStatus('Start und Ziel sind gleich.'); return; }
+  if (offlineSince && restorePlan()) return;
   if (fromName === HERE && !current) { setStatus('Dein Standort fehlt noch. Bitte die Standortfreigabe erlauben.'); startGPS(); return; }
   const id = searchId = Date.now();
   const from = fromName === HERE ? { ...current } : PLACES[fromName], to = PLACES[toName];
@@ -294,7 +374,7 @@ async function makePlan() {
     if (id === searchId) showBoard();
   } catch (e) {
     console.warn(e);
-    if (id === searchId) setStatus('Die Route konnte nicht berechnet werden. Bitte gleich noch einmal versuchen.');
+    if (id === searchId && !restorePlan()) setStatus('Die Route konnte nicht berechnet werden. Bitte gleich noch einmal versuchen.');
   } finally {
     if (id === searchId) { $('searchButton').disabled = false; $('board').removeAttribute('aria-busy'); }
   }
@@ -322,6 +402,7 @@ const onRoute = places => placesOnRoute(places, plan.routes[plan.index], plan.de
 function choosePlan() {
   const chosen = new Set(chosenStops());
   const places = onRoute([...stops.filter(p => chosen.has(p) || pins.has(p.row)), ...extras.values()].map(p => ({ ...p, favorite: favorites.has(p.row), fixed: pins.has(p.row) })));
+  plan.at = null; // neu berechnet, nicht mehr der gemerkte
   Object.assign(plan, { places }, planStops(places, plan.routes[plan.index].seconds, strategy()));
   renderPlan();
 }
@@ -329,8 +410,11 @@ function choosePlan() {
 function renderPlan() {
   const route = plan.routes[plan.index], parts = legs(plan.stops, route.seconds), n = plan.stops.length;
   const km = meters => Math.round(meters / 1000) + ' km';
+  const start = Number($('planStart').value) || Date.now(), times = arrivals(parts, start, n ? Number($('planPause').value) * 60 : 0);
   const text = [km(route.meters) + ', ' + durationText(route.seconds) + ' reine Fahrzeit.'];
-  if (n) text.push((n === 1 ? '1\u00a0Stopp' : n + '\u00a0Stopps') + ', längste Etappe ' + durationText(Math.max(...parts)));
+  if (n) text.push((n === 1 ? '1\u00a0Stopp' : n + '\u00a0Stopps') + ', längste Etappe ' + durationText(Math.max(...parts)).replace(/\.$/, '') + '.');
+  text.push('Ankunft ' + whenText(times.at(-1)) + (n ? ' mit Pausen.' : '.'));
+  if (plan.at) text.unshift('Gemerkter Plan von ' + new Date(plan.at).toLocaleString('de-DE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr.');
   if (noFavorites()) text.push(noFavorites());
   else if (!plan.kept) text.push(category === FAVORITES ? 'Deine Favoriten allein reichen dafür nicht.' : strategy().count ? 'Mehr passende Stopps gibt es auf dieser Strecke nicht.' : 'Mit diesen Kategorien geht es nicht kürzer.');
   else if (!n) text.push('Dafür brauchst du keine Pause.');
@@ -348,13 +432,19 @@ function renderPlan() {
     return button;
   }));
 
-  const leg = (seconds, to) => element('li', 'leg', durationText(seconds) + ' bis ' + to);
-  $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(parts[i], 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
-    leg(parts[n], plan.toName));
+  const leg = (i, to) => {
+    const item = element('li', 'leg', durationText(parts[i]) + ' bis ' + to);
+    item.append(element('small', '', 'Ankunft ' + whenText(times[i])));
+    return item;
+  };
+  $('results').replaceChildren(...plan.stops.flatMap((s, i) => [leg(i, 'zum ' + (i + 1) + '. Stopp'), planStop(s, i)]),
+    leg(n, plan.toName));
   loadPrices(plan.stops);
   renderPlanFavorites();
   renderPlanFuel();
 
+  $('planShare').hidden = false;
+  if (!plan.at) remember('plan', packPlan(plan, { pins: [...pins], extras: [...extras.values()], strategy: $('planStrategy').value }));
   $('planGoogle').hidden = settings.navigation !== 'google';
   $('planGoogle').href = googleRoute(plan.fromName === HERE ? null : plan.from, plan.to, plan.stops);
   drawMarkers();
@@ -395,13 +485,31 @@ function pin(place, on) {
   if (on) card?.scrollIntoView({ block: 'center' });
 }
 
+async function sharePlan() {
+  const parts = legs(plan.stops, plan.routes[plan.index].seconds), here = plan.fromName === HERE;
+  const times = arrivals(parts, Number($('planStart').value) || Date.now(), Number($('planPause').value) * 60);
+  const text = planText(here ? '' : plan.fromName, plan.toName, plan.stops, times), url = googleRoute(here ? null : plan.from, plan.to, plan.stops);
+  if (navigator.share) await navigator.share({ title: 'Fahrt nach ' + plan.toName, text, url }).catch(() => {});
+  else await navigator.clipboard.writeText(text + '\n' + url).then(() => toast('Plan kopiert'), () => toast('Teilen klappt in diesem Browser nicht.'));
+}
+
+/** Abfahrt: jetzt oder eine halbe Stunde der nächsten 24 Stunden; eine schon gewählte Zeit bleibt, solange sie nicht vorbei ist. */
+function fillStart() {
+  const chosen = Number($('planStart').value), half = 1800000, first = Math.ceil(Date.now() / half) * half;
+  $('planStart').replaceChildren(new Option('Jetzt', ''), ...Array.from({ length: 48 }, (_, i) => first + i * half).map(time => {
+    const date = new Date(time), clockTime = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    return new Option((date.getDate() === new Date().getDate() ? '' : 'Morgen ') + clockTime, time);
+  }));
+  $('planStart').value = chosen >= first ? chosen : '';
+}
+
 function planStop(s, index) {
   const item = element('li', 'stop'), head = element('div', 'stop-head');
   head.append(pictogram(s.category), element('h3', '', s.name), element('span'), element('span', 'about', s.category));
   if (s.note) head.append(element('span', 'note', s.note));
   if (s.detour === null) head.append(element('span', 'note', 'An der Ausfahrt, Umweg nicht geprüft'));
   else if (s.detour >= 60) head.append(element('span', 'note', 'Umweg ' + durationText(s.detour)));
-  item.append(head, ...priceSlot(s), stopActions(s));
+  item.append(head, favoriteNotes(s), ...priceSlot(s), stopActions(s));
   if (pins.has(s.row)) {
     const row = element('p', 'pinned', 'Fest eingeplant.'), button = element('button', '', 'Freigeben');
     button.type = 'button';
@@ -425,7 +533,8 @@ function fillOthers(item, s, index) {
   item.querySelector('.others').replaceChildren(...others.map(p => {
     const button = element('button', 'other'), minutes = Math.round((p.at - s.at) / 60), text = element('span', '', p.name);
     button.type = 'button';
-    text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : '') + p.category + ', '
+    const fans = shared.filter(f => f.row === p.row).map(f => f.user);
+    text.append(element('small', '', (favorites.has(p.row) ? 'Favorit, ' : fans.length ? 'Favorit von ' + fans.join(', ') + ', ' : '') + p.category + ', '
       + (Math.abs(minutes) < 1 ? 'an gleicher Stelle' : durationText(Math.abs(minutes) * 60) + (minutes < 0 ? ' früher' : ' später'))));
     button.append(pictogram(p.category), text);
     if (favorites.has(p.row)) button.append(starPictogram());
@@ -449,10 +558,14 @@ function initPlanner() {
     group.append(...options.map(([value, text]) => new Option(text, value)));
     return group;
   }));
-  const saved = { from: 'Gudensberg', to: '', strategy: 'every-7200', ...JSON.parse(localStorage.getItem('haltefinder.plan') || '{}') };
+  $('planPause').replaceChildren(...[10, 15, 20, 30, 45, 60].map(n => new Option(n + ' Minuten', n)));
+  fillStart();
+  const saved = { from: 'Gudensberg', to: '', strategy: 'every-7200', pause: 20, ...JSON.parse(localStorage.getItem('haltefinder.plan') || '{}') };
   $('planFrom').value = saved.from;
   $('planTo').value = saved.to;
   $('planStrategy').value = saved.strategy;
+  $('planPause').value = saved.pause;
+  $('planShare').addEventListener('click', sharePlan);
   $('modeNow').addEventListener('click', () => setMode(false));
   $('modePlan').addEventListener('click', () => setMode(true));
   $('planner').addEventListener('change', planChanged);
@@ -462,8 +575,60 @@ function initPlanner() {
 
 // ---------- Favoriten ----------
 const isChosen = p => category === 'Alle' || (category === FAVORITES ? favorites.has(p.row) : p.category === category);
-const chosenStops = () => visibleStops().filter(isChosen);
+const chosenStops = () => {
+  if (category !== OTHERS) return visibleStops().filter(isChosen);
+  const rows = new Set(shared.map(f => f.row));
+  return stops.filter(p => rows.has(p.row));
+};
 const noFavorites = () => (category === FAVORITES && !favorites.size ? 'Du hast noch keine Favoriten. Tippe bei einem Ort auf den Stern.' : '');
+
+/** Eigener Kommentar und die Favoriten anderer an einem Ort */
+function favoriteNotes(p) {
+  const box = element('div', 'fav-notes');
+  box.dataset.notes = p.row;
+  fillNotes(box, p);
+  return box;
+}
+
+function fillNotes(box, p) {
+  const line = (name, note) => element('p', '', note ? name + ': „' + note + '“' : 'Favorit von ' + name);
+  box.replaceChildren(...shared.filter(f => f.row === p.row).map(f => line(f.user, f.note)));
+  if (!favorites.has(p.row)) return;
+  if (notes[p.row]) box.append(line('Du', notes[p.row]));
+  const button = element('button', '', notes[p.row] ? 'Kommentar ändern' : 'Kommentar hinzufügen');
+  button.type = 'button';
+  button.setAttribute('aria-label', button.textContent + ': ' + p.name);
+  button.addEventListener('click', () => {
+    notedPlace = p;
+    $('notePlace').textContent = p.name;
+    $('noteText').value = notes[p.row] || '';
+    $('noteHint').textContent = settings.share ? 'Alle Angemeldeten sehen deinen Kommentar.' : 'Nur du siehst ihn, weil du deine Favoriten nicht teilst.';
+    $('noteMessage').textContent = '';
+    $('noteDialog').showModal();
+  });
+  box.append(button);
+}
+
+async function saveNote(event) {
+  event.preventDefault();
+  $('noteSave').disabled = true;
+  try {
+    const p = notedPlace;
+    loadId++;
+    const answer = await api({ action: 'favorite', row: p.row, on: true, note: $('noteText').value });
+    loadId++;
+    ({ notes, shared } = answer);
+    favorites = new Set(answer.favorites);
+    $('noteDialog').close();
+    showFavorite(p);
+    saveData();
+    toast('Kommentar gespeichert');
+  } catch (e) {
+    $('noteMessage').textContent = e.message;
+  } finally {
+    $('noteSave').disabled = false;
+  }
+}
 
 function star(p) {
   const button = element('button', 'button star');
@@ -485,6 +650,7 @@ function stopActions(p) {
 
 function showFavorite(p) {
   document.querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === p.row) b.setAttribute('aria-pressed', favorites.has(p.row)); });
+  document.querySelectorAll('[data-notes]').forEach(box => { if (box.dataset.notes === p.row) fillNotes(box, p); });
   markers.get(p.row)?.setIcon(markerIcon(p));
   if (!plan?.stops) return;
   renderPlanFavorites();
@@ -497,8 +663,10 @@ async function toggleFavorite(p) {
   loadId++; // ein gerade laufendes Laden kennt den neuen Stand noch nicht
   set(on);
   try {
-    await api({ action: 'favorite', row: p.row, on });
+    ({ notes, shared } = await api({ action: 'favorite', row: p.row, on }));
     loadId++;
+    showFavorite(p);
+    saveData();
     toast(on ? 'Als Favorit gemerkt: ' + p.name : 'Kein Favorit mehr: ' + p.name);
   } catch (e) {
     set(!on);
@@ -757,11 +925,11 @@ function initFuel() {
 
 // ---------- Kategorien ----------
 function drawCategories() {
-  $('categories').replaceChildren(...['Alle', FAVORITES, ...settings.categories].map(name => {
+  $('categories').replaceChildren(...['Alle', FAVORITES, ...(shared.length ? [OTHERS] : []), ...settings.categories].map(name => {
     const chip = element('button', 'chip');
     chip.type = 'button';
     chip.setAttribute('aria-pressed', name === category);
-    if (name === FAVORITES) chip.append(starPictogram());
+    if (name === FAVORITES || name === OTHERS) chip.append(starPictogram());
     else if (name !== 'Alle') chip.append(pictogram(name));
     chip.append(name);
     chip.addEventListener('click', () => {
@@ -807,6 +975,7 @@ function popup(p) {
   edit.addEventListener('click', () => withLogin(() => openPlace(p)));
   box.append(element('h3', '', p.name), element('span', '', p.category));
   if (p.note) box.append(element('span', '', p.note));
+  if (!p.station) box.append(favoriteNotes(p));
   box.append(stopActions(p));
   if (!p.station) box.append(edit);
   const content = element('div');
@@ -834,7 +1003,7 @@ function drawMarkers() {
   const items = view === 'stops' ? plan.stops || [] : view === 'route' ? [] : (plan?.places || chosenStops()).filter(p => view === 'all' || !hasFuel(p));
   if (!map) return;
   $('mapCount').textContent = !user ? 'Nicht angemeldet' : view === 'route' ? 'Nur Strecke' : view === 'stops' ? items.length + (items.length === 1 ? ' Stopp' : ' Stopps') : items.length + (items.length === 1 ? ' Ort' : ' Orte') + (plan?.places ? ' an der Strecke' : '');
-  const marker = (p, icon, options) => L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, ...options }).bindPopup(() => popup(p));
+  const marker = (p, icon, options) => L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, ...options }).bindPopup(() => popup(p), { maxHeight: 250 });
   const chosen = view === 'route' ? [] : plan?.stops || [], rows = new Set(chosen.map(p => p.row));
   markerLayer.clearLayers();
   markers.clear();
@@ -955,7 +1124,7 @@ function applySettings(next) {
   settings = { ...DEFAULTS, ...next };
   localStorage.setItem('haltefinder.settings', JSON.stringify(settings));
   localStorage.setItem('haltefinder.theme', settings.theme);
-  if (category !== FAVORITES && !settings.categories.includes(category)) category = 'Alle';
+  if (category !== FAVORITES && category !== OTHERS && !settings.categories.includes(category)) category = 'Alle';
   applyTheme();
   drawCategories();
   showFuelButton();
@@ -992,6 +1161,11 @@ function fillSettings() {
   $('settingCount').value = settings.count;
   $('settingTheme').value = settings.theme;
   $('settingAhead').checked = settings.ahead;
+  $('settingShare').checked = settings.share;
+  $('resetArea').hidden = !people.length;
+  const person = $('resetPerson').value;
+  $('resetPerson').replaceChildren(...people.map(name => new Option(name, name)));
+  if (people.includes(person)) $('resetPerson').value = person;
   $('pinForm').hidden = $('fuelForm').hidden = !user;
   $('fuelKeyText').textContent = fuelReady ? 'Ein Schlüssel ist eingetragen und gilt für alle Personen. Hier kannst du ihn ersetzen.'
     : 'Dafür braucht die App einen kostenlosen Schlüssel von onboarding.tankerkoenig.de. Er gilt für alle Personen und bleibt auf dem Server.';
@@ -1011,6 +1185,67 @@ async function shareInvite() {
     $('memberMessage').textContent = e.message;
   } finally {
     $('inviteButton').disabled = false;
+  }
+}
+
+async function shareReset() {
+  const name = $('resetPerson').value;
+  if (!confirm('Link für eine neue PIN von ' + name + ' erstellen? Schick ihn nur an ' + name + ' selbst.')) return;
+  $('resetMessage').textContent = '';
+  $('resetButton').disabled = true;
+  try {
+    const { token } = await api({ action: 'reset-link', user: name });
+    const url = location.origin + location.pathname + '#pin=' + token;
+    $('resetLink').value = url;
+    $('resetBox').hidden = false;
+    if (navigator.share) await navigator.share({ title: 'Mein Haltefinder', text: 'Neue PIN für den Haltefinder', url }).catch(() => {});
+    else await navigator.clipboard.writeText(url).then(() => toast('Link kopiert'), () => {});
+  } catch (e) {
+    $('resetMessage').textContent = e.message;
+  } finally {
+    $('resetButton').disabled = false;
+  }
+}
+
+/** Fragt einmal je Link nach, wenn jemand für das eigene Konto eine neue PIN angefordert hat. */
+async function askReset(reset) {
+  if (!reset || askedReset === reset.expires) return;
+  askedReset = reset.expires;
+  await pause(0); // erst die Seite zeigen
+  if (confirm(reset.by + ' hat einen Link erstellt, mit dem sich deine PIN ändern lässt. Hast du darum gebeten?\n\n„Abbrechen“ macht den Link ungültig.')) return;
+  try {
+    await api({ action: 'reset-cancel' });
+    toast('Der Link ist ungültig. Deine PIN bleibt.');
+  } catch (e) {
+    askedReset = null; // beim nächsten Laden erneut fragen
+    toast(e.message);
+  }
+}
+
+function openReset() {
+  if (!/^#pin=[0-9a-f]{32}$/.test(location.hash) || $('setupDialog').open) return;
+  $('resetDialogMessage').textContent = '';
+  if (!$('resetDialog').open) $('resetDialog').showModal();
+}
+
+async function savePin(event) {
+  event.preventDefault();
+  $('resetDialogMessage').textContent = '';
+  $('resetSave').disabled = true;
+  try {
+    const account = await api({ action: 'reset', token: location.hash.split('=')[1], pin: $('resetNewPin').value });
+    if (user) signedOut();
+    useAccount(account);
+    localStorage.setItem('haltefinder.user', user);
+    clearInvite();
+    $('resetForm').reset();
+    $('resetDialog').close();
+    toast('Neue PIN gespeichert. Hallo ' + user + '!');
+    await loadStops().catch(e => toast(e.message));
+  } catch (e) {
+    $('resetDialogMessage').textContent = e.message;
+  } finally {
+    $('resetSave').disabled = false;
   }
 }
 
@@ -1040,7 +1275,8 @@ async function changePin(event) {
 
 function openSettings() {
   $('settingsMessage').textContent = $('memberMessage').textContent = $('newPin').value = $('fuelMessage').textContent = $('fuelKey').value = '';
-  $('inviteBox').hidden = true;
+  $('inviteBox').hidden = $('resetBox').hidden = true;
+  $('resetMessage').textContent = '';
   fillSettings();
   $('settingsDialog').showModal();
   $('settingsDialog').scrollTop = 0;
@@ -1055,7 +1291,7 @@ function changeSettings() {
   }
   $('settingsMessage').textContent = '';
   applySettings({ categories, navigation: $('settingNavigation').value, count: Number($('settingCount').value),
-    theme: $('settingTheme').value, ahead: $('settingAhead').checked, fuel: $('settingFuel').value });
+    theme: $('settingTheme').value, ahead: $('settingAhead').checked, share: $('settingShare').checked, fuel: $('settingFuel').value });
   storeSettings();
 }
 
@@ -1083,6 +1319,9 @@ function initSettings() {
   $('settingsDialog').addEventListener('close', () => { if (searchId && user && !planning) search(); });
   $('accountButton').addEventListener('click', switchAccount);
   $('inviteButton').addEventListener('click', shareInvite);
+  $('resetButton').addEventListener('click', shareReset);
+  $('resetForm').addEventListener('submit', savePin);
+  $('resetLink').addEventListener('focus', e => e.target.select());
   $('inviteLink').addEventListener('focus', e => e.target.select());
   $('logoutAllButton').addEventListener('click', logoutAll);
   $('pinForm').addEventListener('submit', changePin);
@@ -1097,6 +1336,7 @@ const showCategoryHint = () => { $('placeCategoryHint').textContent = CATEGORY_H
 function openPlace(place) {
   editingRow = place?.row || newRow();
   $('placeTitle').textContent = place ? 'Ort bearbeiten' : 'Ort hinzufügen';
+  $('placeDelete').hidden = !place;
   $('placeSave').textContent = place ? 'Änderungen speichern' : 'Ort speichern';
   const lists = new Set(stops.map(s => s.list));
   lists.delete(DEFAULT_LIST);
@@ -1165,6 +1405,7 @@ async function savePlace(event) {
     map?.closePopup();
     const known = stops.some(s => s.row === stop.row);
     stops = known ? stops.map(s => (s.row === stop.row ? stop : s)) : [...stops, stop];
+    saveData();
     if (plan) choosePlan();
     else drawMarkers();
   } catch (e) {
@@ -1172,6 +1413,35 @@ async function savePlace(event) {
     if (e.status === 401) { user = null; withLogin(() => {}); }
   } finally {
     $('placeSave').disabled = false;
+  }
+}
+
+async function deletePlace() {
+  const row = editingRow, place = stops.find(s => s.row === row);
+  if (!place || !confirm(place.name + ' für alle löschen? Das lässt sich nicht rückgängig machen.')) return;
+  $('placeDelete').disabled = true;
+  try {
+    await api({ action: 'delete', row });
+    loadId++;
+    $('placeDialog').close();
+    map?.closePopup();
+    stops = stops.filter(s => s.row !== row);
+    favorites.delete(row);
+    delete notes[row];
+    shared = shared.filter(f => f.row !== row);
+    unpin(row);
+    saveData();
+    drawCategories();
+    if (plan) choosePlan();
+    else {
+      drawMarkers();
+      $('results').querySelectorAll('[data-star]').forEach(b => { if (b.dataset.star === row) b.closest('.stop')?.remove(); });
+    }
+    toast('Gelöscht: ' + place.name);
+  } catch (e) {
+    $('placeMessage').textContent = e.message;
+  } finally {
+    $('placeDelete').disabled = false;
   }
 }
 
@@ -1189,19 +1459,24 @@ async function start() {
   $('pickerCenterButton').addEventListener('click', () => { const c = pickerMap?.getCenter().wrap(); if (c) pick(c.lat, c.lng, false); });
   $('pickerGpsButton').addEventListener('click', pickGPS);
   $('placeForm').addEventListener('submit', savePlace);
+  $('placeDelete').addEventListener('click', deletePlace);
+  $('noteForm').addEventListener('submit', saveNote);
   $('placeCategory').addEventListener('change', showCategoryHint);
   $('loginForm').addEventListener('submit', login);
   $('setupForm').addEventListener('submit', setup);
   $('joinForm').addEventListener('submit', join);
-  window.addEventListener('hashchange', openInvite);
+  window.addEventListener('hashchange', () => { openInvite(); openReset(); });
+  window.addEventListener('online', () => loadStops().catch(() => {}));
+  startOffline();
   $('setupDialog').addEventListener('cancel', e => e.preventDefault());
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
   // Änderungen anderer Geräte übernehmen, sobald die App wieder in den Vordergrund kommt.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStops().catch(() => {}); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; fillStart(); loadStops().catch(() => {}); });
   startGPS();
   try {
     await loadStops();
     openInvite();
+    openReset();
     if (!user && !document.querySelector('dialog[open]')) withLogin(() => {});
   } catch (e) {
     $('mapCount').textContent = 'Orte nicht geladen';
